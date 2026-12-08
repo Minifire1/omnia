@@ -8,6 +8,7 @@ use omnia_ai::Ollama;
 use omnia_ai::testing::{ChatScript, MockOllama};
 use omnia_chat::{Chat, ChatError, Update};
 use omnia_kernel::{Egress, Url};
+use omnia_security::{Action, Answer, Permit, Request, Scope, Security, SecurityError, Subject};
 use omnia_store::{MessageRole, MessageStatus, Store};
 
 struct Fixture {
@@ -27,6 +28,24 @@ impl Fixture {
     }
 }
 
+/// Mints a permit the way the API does, on a throwaway database (the
+/// security crate's own tests cover how permits are decided).
+fn authorize(action: Action, resource: &str) -> Permit {
+    let security = Security::open(Arc::new(Store::open_in_memory().unwrap())).unwrap();
+    match security.authorize(Request::new(Subject::User, action, resource)) {
+        Ok(permit) => permit,
+        Err(SecurityError::NeedsApproval(r)) => {
+            security.answer(&r.id, Answer::Allow(Scope::Once)).unwrap();
+            security.authorize(Request::new(Subject::User, action, resource)).unwrap()
+        }
+        Err(e) => panic!("{e}"),
+    }
+}
+
+fn permit() -> Permit {
+    authorize(Action::ProviderSend, omnia_chat::OLLAMA_PROVIDER)
+}
+
 fn recorder() -> (Arc<std::sync::Mutex<Vec<Update>>>, impl FnMut(Update) + Send) {
     let updates = Arc::new(std::sync::Mutex::new(Vec::new()));
     let sink_updates = updates.clone();
@@ -42,8 +61,11 @@ async fn first_message_creates_a_titled_conversation_and_streams_the_reply() {
         chunk_delay: Duration::ZERO,
     });
     let (updates, mut sink) = recorder();
-    let reply =
-        f.chat.send(&f.ollama(), None, "qwen3:8b", "What is borrowing?\nKeep it short.", &mut sink).await.unwrap();
+    let reply = f
+        .chat
+        .send(&f.ollama(), &permit(), None, "qwen3:8b", "What is borrowing?\nKeep it short.", &mut sink)
+        .await
+        .unwrap();
 
     assert_eq!(reply.status, MessageStatus::Complete);
     assert_eq!(reply.content, "Borrowing rules.");
@@ -80,8 +102,8 @@ async fn follow_ups_send_the_whole_history_without_reasoning() {
         chunk_delay: Duration::ZERO,
     });
     let (_, mut sink) = recorder();
-    let first = f.chat.send(&f.ollama(), None, "qwen3:8b", "2+2?", &mut sink).await.unwrap();
-    f.chat.send(&f.ollama(), Some(&first.conversation_id), "qwen3:8b", "Times 3?", &mut sink).await.unwrap();
+    let first = f.chat.send(&f.ollama(), &permit(), None, "qwen3:8b", "2+2?", &mut sink).await.unwrap();
+    f.chat.send(&f.ollama(), &permit(), Some(&first.conversation_id), "qwen3:8b", "Times 3?", &mut sink).await.unwrap();
 
     let second = &f.mock.chat_requests()[1];
     let messages = second["messages"].as_array().unwrap();
@@ -95,9 +117,9 @@ async fn follow_ups_send_the_whole_history_without_reasoning() {
 async fn the_model_is_chosen_per_conversation() {
     let f = fixture().await;
     let (_, mut sink) = recorder();
-    let a = f.chat.send(&f.ollama(), None, "qwen3:8b", "one", &mut sink).await.unwrap();
-    let b = f.chat.send(&f.ollama(), None, "llama3.2:3b", "two", &mut sink).await.unwrap();
-    f.chat.send(&f.ollama(), Some(&a.conversation_id), "mistral:7b", "three", &mut sink).await.unwrap();
+    let a = f.chat.send(&f.ollama(), &permit(), None, "qwen3:8b", "one", &mut sink).await.unwrap();
+    let b = f.chat.send(&f.ollama(), &permit(), None, "llama3.2:3b", "two", &mut sink).await.unwrap();
+    f.chat.send(&f.ollama(), &permit(), Some(&a.conversation_id), "mistral:7b", "three", &mut sink).await.unwrap();
 
     let model = |id: &str| f.store.conversation(id).unwrap().unwrap().model;
     assert_eq!(model(&a.conversation_id).as_deref(), Some("mistral:7b"));
@@ -132,7 +154,7 @@ async fn stop_keeps_the_text_so_far_and_hangs_up_on_ollama() {
         }
         Update::Thinking(_) => {}
     };
-    let reply = f.chat.send(&f.ollama(), None, "qwen3:8b", "Count", &mut sink).await.unwrap();
+    let reply = f.chat.send(&f.ollama(), &permit(), None, "qwen3:8b", "Count", &mut sink).await.unwrap();
 
     assert_eq!(reply.status, MessageStatus::Stopped);
     assert_eq!(reply.content, "w0 w1 w2 ");
@@ -152,13 +174,13 @@ async fn failures_are_saved_in_the_transcript_and_can_be_retried() {
     let f = fixture().await;
     f.mock.script(ChatScript::ModelMissing);
     let (_, mut sink) = recorder();
-    let failed = f.chat.send(&f.ollama(), None, "mistral:7b", "Hello", &mut sink).await.unwrap();
+    let failed = f.chat.send(&f.ollama(), &permit(), None, "mistral:7b", "Hello", &mut sink).await.unwrap();
     assert_eq!(failed.status, MessageStatus::Failed);
     assert_eq!(failed.error_code.as_deref(), Some("model_not_found"));
     assert!(failed.error_message.as_deref().unwrap().contains("is not installed"));
 
     let id = failed.conversation_id.clone();
-    let retried = f.chat.retry(&f.ollama(), &id, &mut sink).await.unwrap();
+    let retried = f.chat.retry(&f.ollama(), &permit(), &id, &mut sink).await.unwrap();
     assert_eq!(retried.status, MessageStatus::Complete);
     let saved = f.chat.messages(&id).unwrap();
     assert_eq!(saved.iter().map(|m| m.role).collect::<Vec<_>>(), [MessageRole::User, MessageRole::Assistant]);
@@ -167,7 +189,7 @@ async fn failures_are_saved_in_the_transcript_and_can_be_retried() {
     // The retry sent the original question again, and only once.
     let retry_request = &f.mock.chat_requests()[1];
     assert_eq!(retry_request["messages"].as_array().unwrap().len(), 1);
-    assert!(matches!(f.chat.retry(&f.ollama(), &id, &mut sink).await, Err(ChatError::NothingToRetry)));
+    assert!(matches!(f.chat.retry(&f.ollama(), &permit(), &id, &mut sink).await, Err(ChatError::NothingToRetry)));
 }
 
 #[tokio::test]
@@ -176,7 +198,7 @@ async fn ollama_not_running_is_a_failed_reply_with_an_explanation() {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let down = Ollama::new(Egress::new(), Url::parse(&format!("http://127.0.0.1:{port}")).unwrap());
     let (_, mut sink) = recorder();
-    let reply = f.chat.send(&down, None, "qwen3:8b", "Anyone there?", &mut sink).await.unwrap();
+    let reply = f.chat.send(&down, &permit(), None, "qwen3:8b", "Anyone there?", &mut sink).await.unwrap();
     assert_eq!(reply.status, MessageStatus::Failed);
     assert_eq!(reply.error_code.as_deref(), Some("ollama_unreachable"));
     assert!(reply.error_message.unwrap().contains("Ollama is not running"));
@@ -187,7 +209,7 @@ async fn a_cut_reply_keeps_its_partial_text() {
     let f = fixture().await;
     f.mock.script(ChatScript::DropAfter(vec!["Half".into()]));
     let (_, mut sink) = recorder();
-    let reply = f.chat.send(&f.ollama(), None, "qwen3:8b", "Go", &mut sink).await.unwrap();
+    let reply = f.chat.send(&f.ollama(), &permit(), None, "qwen3:8b", "Go", &mut sink).await.unwrap();
     assert_eq!(reply.status, MessageStatus::Failed);
     assert_eq!(reply.content, "Half");
     assert_eq!(reply.error_code.as_deref(), Some("interrupted"));
@@ -197,7 +219,7 @@ async fn a_cut_reply_keeps_its_partial_text() {
 async fn one_reply_at_a_time_per_conversation() {
     let f = fixture().await;
     let (_, mut sink) = recorder();
-    let first = f.chat.send(&f.ollama(), None, "qwen3:8b", "Hi", &mut sink).await.unwrap();
+    let first = f.chat.send(&f.ollama(), &permit(), None, "qwen3:8b", "Hi", &mut sink).await.unwrap();
     let id = first.conversation_id.clone();
 
     f.mock.script(ChatScript::Reply {
@@ -210,19 +232,19 @@ async fn one_reply_at_a_time_per_conversation() {
     let busy_id = id.clone();
     let slow = tokio::spawn(async move {
         let mut sink = |_| {};
-        chat.send(&ollama, Some(&busy_id), "qwen3:8b", "Long one", &mut sink).await
+        chat.send(&ollama, &permit(), Some(&busy_id), "qwen3:8b", "Long one", &mut sink).await
     });
     tokio::time::sleep(Duration::from_millis(100)).await;
 
-    let second = f.chat.send(&f.ollama(), Some(&id), "qwen3:8b", "Me too", &mut sink).await;
+    let second = f.chat.send(&f.ollama(), &permit(), Some(&id), "qwen3:8b", "Me too", &mut sink).await;
     assert!(matches!(second, Err(ChatError::Busy)), "{second:?}");
     // Another conversation is not blocked.
-    f.chat.send(&f.ollama(), None, "qwen3:8b", "Elsewhere", &mut sink).await.unwrap();
+    f.chat.send(&f.ollama(), &permit(), None, "qwen3:8b", "Elsewhere", &mut sink).await.unwrap();
 
     f.chat.stop(&id);
     assert_eq!(slow.await.unwrap().unwrap().status, MessageStatus::Stopped);
     // Free again.
-    f.chat.send(&f.ollama(), Some(&id), "qwen3:8b", "Now?", &mut sink).await.unwrap();
+    f.chat.send(&f.ollama(), &permit(), Some(&id), "qwen3:8b", "Now?", &mut sink).await.unwrap();
 }
 
 #[tokio::test]
@@ -230,14 +252,20 @@ async fn invalid_input_is_rejected_before_anything_is_saved() {
     let f = fixture().await;
     let (_, mut sink) = recorder();
     let ollama = f.ollama();
-    assert!(matches!(f.chat.send(&ollama, None, "qwen3:8b", "  \n ", &mut sink).await, Err(ChatError::EmptyMessage)));
-    assert!(matches!(f.chat.send(&ollama, None, " ", "Hi", &mut sink).await, Err(ChatError::NoModel)));
+    assert!(matches!(
+        f.chat.send(&ollama, &permit(), None, "qwen3:8b", "  \n ", &mut sink).await,
+        Err(ChatError::EmptyMessage)
+    ));
+    assert!(matches!(f.chat.send(&ollama, &permit(), None, " ", "Hi", &mut sink).await, Err(ChatError::NoModel)));
     let huge = "x".repeat(omnia_chat::MAX_MESSAGE_CHARS + 1);
     assert!(matches!(
-        f.chat.send(&ollama, None, "qwen3:8b", &huge, &mut sink).await,
+        f.chat.send(&ollama, &permit(), None, "qwen3:8b", &huge, &mut sink).await,
         Err(ChatError::MessageTooLong { .. })
     ));
-    assert!(matches!(f.chat.send(&ollama, Some("nope"), "qwen3:8b", "Hi", &mut sink).await, Err(ChatError::NotFound)));
+    assert!(matches!(
+        f.chat.send(&ollama, &permit(), Some("nope"), "qwen3:8b", "Hi", &mut sink).await,
+        Err(ChatError::NotFound)
+    ));
     assert!(f.chat.conversations("").unwrap().is_empty());
     assert!(f.mock.chat_requests().is_empty());
 }
@@ -246,9 +274,10 @@ async fn invalid_input_is_rejected_before_anything_is_saved() {
 async fn rename_search_and_delete() {
     let f = fixture().await;
     let (_, mut sink) = recorder();
-    let reply = f.chat.send(&f.ollama(), None, "qwen3:8b", "Plan a trip to Lisbon", &mut sink).await.unwrap();
+    let reply =
+        f.chat.send(&f.ollama(), &permit(), None, "qwen3:8b", "Plan a trip to Lisbon", &mut sink).await.unwrap();
     let id = reply.conversation_id;
-    f.chat.send(&f.ollama(), None, "qwen3:8b", "Rust question", &mut sink).await.unwrap();
+    f.chat.send(&f.ollama(), &permit(), None, "qwen3:8b", "Rust question", &mut sink).await.unwrap();
 
     assert_eq!(f.chat.rename(&id, "  Lisbon in May  ").unwrap().title, "Lisbon in May");
     assert!(matches!(f.chat.rename(&id, "   "), Err(ChatError::InvalidTitle)));
@@ -258,7 +287,10 @@ async fn rename_search_and_delete() {
     let found: Vec<_> = f.chat.conversations(" lisbon ").unwrap().into_iter().map(|c| c.title).collect();
     assert_eq!(found, ["Lisbon in May"]);
 
-    f.chat.delete(&id).unwrap();
+    let wrong = authorize(Action::ConversationDelete, "another");
+    assert!(matches!(f.chat.delete(&wrong, &id), Err(ChatError::NotAuthorized)));
+    assert!(matches!(f.chat.delete(&permit(), &id), Err(ChatError::NotAuthorized)));
+    f.chat.delete(&authorize(Action::ConversationDelete, &id), &id).unwrap();
     assert!(matches!(f.chat.messages(&id), Err(ChatError::NotFound)));
     assert_eq!(f.chat.conversations("").unwrap().len(), 1);
 }
@@ -275,6 +307,6 @@ async fn replies_cut_off_by_a_restart_become_retryable() {
 
     let mock = MockOllama::start().await;
     let mut sink = |_| {};
-    let reply = chat.retry(&Ollama::new(Egress::new(), mock.url()), "c1", &mut sink).await.unwrap();
+    let reply = chat.retry(&Ollama::new(Egress::new(), mock.url()), &permit(), "c1", &mut sink).await.unwrap();
     assert_eq!(reply.status, MessageStatus::Complete);
 }

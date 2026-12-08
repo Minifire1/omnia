@@ -51,6 +51,12 @@ pub fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
         commands::rename_conversation,
         commands::set_conversation_model,
         commands::delete_conversation,
+        commands::answer_approval,
+        commands::grants,
+        commands::revoke_grant,
+        commands::audit_log,
+        commands::verify_audit_log,
+        commands::export_audit_log,
     ])
 }
 

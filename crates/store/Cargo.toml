@@ -6,6 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# Lets other crates' tests edit the database by hand to prove tampering is detected.
+test-support = []
+
 [dependencies]
 rusqlite.workspace = true
 thiserror.workspace = true

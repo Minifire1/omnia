@@ -60,6 +60,11 @@ impl DataDir {
     pub fn logs_dir(&self) -> PathBuf {
         self.root.join(LOGS_FOLDER)
     }
+
+    /// Where exports are written. Created on first use, not by [`Self::ensure`].
+    pub fn exports_dir(&self) -> PathBuf {
+        self.root.join("exports")
+    }
 }
 
 #[cfg(test)]

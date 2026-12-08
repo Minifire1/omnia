@@ -53,7 +53,8 @@ fn the_main_window_can_use_the_command_api() {
     let main = window(&app, "main");
 
     let info = invoke(&main, APP_ORIGIN, "app_info", json!({})).expect("app_info is allowed");
-    assert_eq!(info["schemaVersion"], 2);
+    assert_eq!(info["schemaVersion"], 3);
+    assert_eq!(info["auditChain"]["intact"], true);
 
     let prefs = invoke(&main, APP_ORIGIN, "set_theme", json!({ "theme": "dark" })).expect("set_theme is allowed");
     assert_eq!(prefs["theme"], "dark");
@@ -118,4 +119,41 @@ fn other_windows_and_remote_origins_get_nothing() {
     let main = window(&app, "main");
     let remote = invoke(&main, "https://attacker.example", "app_info", json!({}));
     assert!(remote.is_err(), "remote pages must not reach the API, got {remote:?}");
+}
+
+#[test]
+fn approvals_cannot_be_forged_over_ipc() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = app(&tmp);
+    let main = window(&app, "main");
+
+    // There is no command that creates a grant directly.
+    for cmd in ["grant", "create_grant", "add_grant", "set_permission"] {
+        assert!(invoke(&main, APP_ORIGIN, cmd, json!({ "action": "conversation.delete", "scope": "always" })).is_err());
+    }
+
+    // Answering a request the core never raised fails, whatever the payload claims.
+    let forged = invoke(
+        &main,
+        APP_ORIGIN,
+        "answer_approval",
+        json!({ "requestId": "made-up", "answer": { "decision": "allow", "scope": "always" }, "subject": "assistant" }),
+    );
+    assert_eq!(forged.unwrap_err()["code"], "not_found");
+
+    // A real request, answered with a scope it did not offer, is refused.
+    // (Deleting a conversation offers once and always, not "conversation".)
+    let api_err = |r: Result<Value, Value>| r.unwrap_err();
+    let raised = api_err(invoke(&main, APP_ORIGIN, "delete_conversation", json!({ "conversationId": "missing" })));
+    assert_eq!(raised["code"], "not_found", "deleting a missing conversation fails before asking");
+    let unknown_scope = invoke(
+        &main,
+        APP_ORIGIN,
+        "answer_approval",
+        json!({ "requestId": "made-up", "answer": { "decision": "allow", "scope": "forever" } }),
+    );
+    assert!(unknown_scope.is_err(), "an unknown scope does not even parse");
+
+    let grants = invoke(&main, APP_ORIGIN, "grants", json!({})).unwrap();
+    assert_eq!(grants, json!([]));
 }

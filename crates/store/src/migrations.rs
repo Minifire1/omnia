@@ -51,6 +51,55 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
           ) STRICT;
           CREATE INDEX messages_by_conversation ON messages (conversation_id);",
     },
+    Migration {
+        version: 3,
+        name: "permissions_and_audit",
+        // Grants the user gave that outlive one action. Revoking keeps the
+        // row (with revoked_at_ms) so the audit log can always point at it.
+        // Times are Unix milliseconds. resource '*' means any resource.
+        //
+        // The audit log is append-only: triggers refuse UPDATE and DELETE,
+        // and every row carries the hash of the one before it, so an edit
+        // made around the triggers (for example with a database editor) is
+        // detected when the chain is verified. audit_head records the last
+        // row, which catches rows cut off the end.
+        sql: "CREATE TABLE grants (
+              id            TEXT PRIMARY KEY NOT NULL,
+              subject       TEXT NOT NULL,
+              action        TEXT NOT NULL,
+              resource      TEXT NOT NULL,
+              scope         TEXT NOT NULL CHECK (scope IN ('always', 'conversation')),
+              conversation  TEXT,
+              created_at_ms INTEGER NOT NULL,
+              expires_at_ms INTEGER,
+              revoked_at_ms INTEGER,
+              CHECK ((scope = 'conversation') = (conversation IS NOT NULL))
+          ) STRICT;
+          CREATE INDEX grants_by_action ON grants (subject, action);
+
+          CREATE TABLE audit_log (
+              seq          INTEGER PRIMARY KEY NOT NULL,
+              at_ms        INTEGER NOT NULL,
+              subject      TEXT NOT NULL,
+              action       TEXT NOT NULL,
+              resource     TEXT NOT NULL,
+              conversation TEXT,
+              decision     TEXT NOT NULL,
+              reason       TEXT NOT NULL,
+              prev_hash    TEXT NOT NULL,
+              hash         TEXT NOT NULL
+          ) STRICT;
+          CREATE TRIGGER audit_log_no_update BEFORE UPDATE ON audit_log
+          BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
+          CREATE TRIGGER audit_log_no_delete BEFORE DELETE ON audit_log
+          BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
+
+          CREATE TABLE audit_head (
+              id   INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+              seq  INTEGER NOT NULL,
+              hash TEXT NOT NULL
+          ) STRICT;",
+    },
 ];
 
 /// The schema version this build of OMNIA writes.
@@ -112,6 +161,8 @@ mod tests {
         assert!(table_exists(&conn, "settings"));
         assert!(table_exists(&conn, "conversations"));
         assert!(table_exists(&conn, "messages"));
+        assert!(table_exists(&conn, "grants"));
+        assert!(table_exists(&conn, "audit_log"));
     }
 
     #[test]

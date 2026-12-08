@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use omnia_ai::{AiError, ChatChunk, ChatTurn, Ollama, ReplyStats, Role};
+use omnia_security::{Action, Permit};
 use omnia_store::{ConversationRow, MessageOutcome, MessageRole, MessageRow, MessageStatus, Store, StoreError};
 use tokio::sync::Notify;
 
@@ -36,8 +37,19 @@ pub enum ChatError {
     Busy,
     #[error("The last reply in this conversation did not fail, so there is nothing to retry.")]
     NothingToRetry,
+    /// The caller's permit does not cover this action. A bug in the caller,
+    /// never something the user can cause.
+    #[error("This action was not authorized.")]
+    NotAuthorized,
     #[error(transparent)]
     Store(#[from] StoreError),
+}
+
+/// The provider id local replies go to, as the security policy knows it.
+pub const OLLAMA_PROVIDER: &str = "ollama";
+
+fn require(permit: &Permit, action: Action, resource: &str) -> Result<(), ChatError> {
+    if permit.covers(action, resource) { Ok(()) } else { Err(ChatError::NotAuthorized) }
 }
 
 /// Progress of a reply, in order: one `Started`, then any number of
@@ -78,6 +90,10 @@ impl Chat {
         Ok(self.store.list_conversations(query.trim())?)
     }
 
+    pub fn conversation(&self, conversation_id: &str) -> Result<ConversationRow, ChatError> {
+        self.existing(conversation_id)
+    }
+
     pub fn messages(&self, conversation_id: &str) -> Result<Vec<MessageRow>, ChatError> {
         self.existing(conversation_id)?;
         Ok(self.store.messages(conversation_id)?)
@@ -108,8 +124,9 @@ impl Chat {
     }
 
     /// Deletes the conversation and its messages. A reply in progress is
-    /// stopped first.
-    pub fn delete(&self, conversation_id: &str) -> Result<(), ChatError> {
+    /// stopped first. Needs a `conversation.delete` permit for it.
+    pub fn delete(&self, permit: &Permit, conversation_id: &str) -> Result<(), ChatError> {
+        require(permit, Action::ConversationDelete, conversation_id)?;
         self.stop(conversation_id);
         if !self.store.delete_conversation(conversation_id)? {
             return Err(ChatError::NotFound);
@@ -140,11 +157,13 @@ impl Chat {
     pub async fn send(
         &self,
         ollama: &Ollama,
+        permit: &Permit,
         conversation_id: Option<&str>,
         model: &str,
         text: &str,
         sink: &mut (dyn FnMut(Update) + Send),
     ) -> Result<MessageRow, ChatError> {
+        require(permit, Action::ProviderSend, OLLAMA_PROVIDER)?;
         let model = model.trim();
         if model.is_empty() {
             return Err(ChatError::NoModel);
@@ -184,9 +203,11 @@ impl Chat {
     pub async fn retry(
         &self,
         ollama: &Ollama,
+        permit: &Permit,
         conversation_id: &str,
         sink: &mut (dyn FnMut(Update) + Send),
     ) -> Result<MessageRow, ChatError> {
+        require(permit, Action::ProviderSend, OLLAMA_PROVIDER)?;
         let conversation = self.existing(conversation_id)?;
         let model = conversation.model.clone().ok_or(ChatError::NoModel)?;
         let running = self.start_running(conversation_id)?;

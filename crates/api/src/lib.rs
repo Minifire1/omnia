@@ -7,6 +7,7 @@
 //! out of date.
 
 mod error;
+mod permissions;
 mod types;
 
 use std::sync::Arc;
@@ -14,16 +15,24 @@ use std::sync::Arc;
 use omnia_ai::Ollama;
 use omnia_chat::Chat;
 use omnia_kernel::{DataDir, Egress, parse_local_url};
-use omnia_store::Store;
+use omnia_security::{AUDIT_LOG_RESOURCE, Action, Permit, Request, Security, Subject as Actor};
+use omnia_store::{AuditQuery, Store};
 
 pub use error::{ApiError, ErrorCode};
+pub use permissions::{
+    ApprovalAnswer, ApprovalChoice, ApprovalRequest, AuditChain, AuditEntry, AuditExport, AuditFilter, AuditPage,
+    Grant, Scope, Subject, Tier,
+};
 pub use types::{
     AppInfo, ChatEvent, Conversation, Message, MessageRole, MessageStatus, ModelInfo, OllamaState, OllamaStatus,
     Preferences, ThemePreference,
 };
 
 /// Bumped on any breaking change to a command or a type in this crate.
-pub const API_VERSION: u32 = 2;
+pub const API_VERSION: u32 = 3;
+
+/// Audit rows returned per page.
+pub const AUDIT_PAGE_SIZE: u32 = 200;
 
 const THEME_KEY: &str = "ui.theme";
 const OLLAMA_URL_KEY: &str = "ollama.url";
@@ -32,6 +41,7 @@ const DEFAULT_MODEL_KEY: &str = "chat.default_model";
 pub struct Api {
     store: Arc<Store>,
     chat: Chat,
+    security: Security,
     egress: Egress,
     data_dir: DataDir,
     app_version: String,
@@ -43,7 +53,9 @@ impl Api {
         data_dir.ensure()?;
         let store = Arc::new(Store::open(&data_dir.database_path())?);
         let chat = Chat::new(store.clone())?;
-        Ok(Self { store, chat, egress: Egress::new(), data_dir, app_version: app_version.into() })
+        // Checks the audit chain; a broken chain is reported, not fatal.
+        let security = Security::open(store.clone())?;
+        Ok(Self { store, chat, security, egress: Egress::new(), data_dir, app_version: app_version.into() })
     }
 
     pub fn app_info(&self) -> Result<AppInfo, ApiError> {
@@ -53,6 +65,7 @@ impl Api {
             schema_version: self.store.schema_version()?,
             data_dir: self.data_dir.root().display().to_string(),
             logs_dir: self.data_dir.logs_dir().display().to_string(),
+            audit_chain: self.security.chain_status().into(),
         })
     }
 
@@ -72,7 +85,7 @@ impl Api {
     }
 
     pub fn set_theme(&self, theme: ThemePreference) -> Result<Preferences, ApiError> {
-        self.store.set_setting(THEME_KEY, theme.as_str())?;
+        self.write_setting(THEME_KEY, theme.as_str())?;
         tracing::info!(theme = theme.as_str(), "theme preference saved");
         self.preferences()
     }
@@ -81,7 +94,7 @@ impl Api {
     pub fn set_ollama_url(&self, url: &str) -> Result<Preferences, ApiError> {
         let parsed = parse_local_url(url)?;
         let normalized = parsed.as_str().trim_end_matches('/');
-        self.store.set_setting(OLLAMA_URL_KEY, normalized)?;
+        self.write_setting(OLLAMA_URL_KEY, normalized)?;
         tracing::info!(url = normalized, "Ollama address saved");
         self.preferences()
     }
@@ -131,9 +144,10 @@ impl Api {
         mut on_event: impl FnMut(ChatEvent) + Send,
     ) -> Result<Message, ApiError> {
         let ollama = self.ollama()?;
+        let permit = self.authorize_send(conversation_id)?;
         let mut sink = |update: omnia_chat::Update| on_event(update.into());
-        let reply = self.chat.send(&ollama, conversation_id, model, text, &mut sink).await?;
-        self.store.set_setting(DEFAULT_MODEL_KEY, model.trim())?;
+        let reply = self.chat.send(&ollama, &permit, conversation_id, model, text, &mut sink).await?;
+        self.remember_model(model)?;
         Ok(reply.into())
     }
 
@@ -144,8 +158,9 @@ impl Api {
         mut on_event: impl FnMut(ChatEvent) + Send,
     ) -> Result<Message, ApiError> {
         let ollama = self.ollama()?;
+        let permit = self.authorize_send(Some(conversation_id))?;
         let mut sink = |update: omnia_chat::Update| on_event(update.into());
-        Ok(self.chat.retry(&ollama, conversation_id, &mut sink).await?.into())
+        Ok(self.chat.retry(&ollama, &permit, conversation_id, &mut sink).await?.into())
     }
 
     /// Stops the reply being written in the conversation. Returns false if none was.
@@ -159,12 +174,105 @@ impl Api {
 
     pub fn set_conversation_model(&self, conversation_id: &str, model: &str) -> Result<Conversation, ApiError> {
         let conversation = self.chat.set_model(conversation_id, model)?;
-        self.store.set_setting(DEFAULT_MODEL_KEY, model.trim())?;
+        self.remember_model(model)?;
         Ok(conversation.into())
     }
 
+    /// Deletes a conversation and its messages. Sensitive: the first call
+    /// returns `approval_required` unless a grant covers it.
     pub fn delete_conversation(&self, conversation_id: &str) -> Result<(), ApiError> {
-        Ok(self.chat.delete(conversation_id)?)
+        let title = self.chat.conversation(conversation_id)?.title;
+        let permit =
+            self.security.authorize(Request::new(Actor::User, Action::ConversationDelete, conversation_id).summary(
+                format!("Delete the conversation \u{201c}{title}\u{201d} and all its messages. This cannot be undone."),
+            ))?;
+        Ok(self.chat.delete(&permit, conversation_id)?)
+    }
+
+    /// Answers an approval request the core raised. The UI can only answer
+    /// requests the core created, and only with a scope the request offered;
+    /// the answer is always the user's.
+    pub fn answer_approval(&self, request_id: &str, answer: ApprovalAnswer) -> Result<Option<Grant>, ApiError> {
+        Ok(self.security.answer(request_id, answer.into())?.map(Into::into))
+    }
+
+    /// Standing permissions, newest first.
+    pub fn grants(&self) -> Result<Vec<Grant>, ApiError> {
+        Ok(self.security.grants()?.into_iter().map(Into::into).collect())
+    }
+
+    /// Withdraws a standing permission. The next matching action asks again.
+    pub fn revoke_grant(&self, grant_id: &str) -> Result<Grant, ApiError> {
+        Ok(self.security.revoke(Actor::User, grant_id)?.into())
+    }
+
+    /// A page of the audit log, newest first.
+    pub fn audit_log(&self, filter: AuditFilter) -> Result<AuditPage, ApiError> {
+        let non_empty = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
+        let mut entries = self.security.audit_rows(&AuditQuery {
+            action: non_empty(filter.action),
+            decision: non_empty(filter.decision),
+            before_seq: filter.before_seq,
+            limit: AUDIT_PAGE_SIZE + 1,
+        })?;
+        let more = entries.len() > AUDIT_PAGE_SIZE as usize;
+        entries.truncate(AUDIT_PAGE_SIZE as usize);
+        Ok(AuditPage {
+            entries: entries.into_iter().map(Into::into).collect(),
+            more,
+            actions: self.security.audit_actions()?,
+        })
+    }
+
+    /// Checks the whole audit chain again.
+    pub fn verify_audit_log(&self) -> Result<AuditChain, ApiError> {
+        Ok(self.security.verify_chain()?.into())
+    }
+
+    /// Writes the audit log as a CSV file in the data folder's `exports`
+    /// folder. Sensitive: asks first. Never overwrites an existing file.
+    pub fn export_audit_log(&self) -> Result<AuditExport, ApiError> {
+        let permit = self.security.authorize(
+            Request::new(Actor::User, Action::DataExport, AUDIT_LOG_RESOURCE)
+                .summary("Save the whole audit log as a CSV file in OMNIA's data folder."),
+        )?;
+        let dir = self.data_dir.exports_dir();
+        std::fs::create_dir_all(&dir).map_err(omnia_security::SecurityError::from)?;
+        let stamp = omnia_security::iso_utc(self.security.now_ms()).replace([':', '.'], "-");
+        let (path, file) = create_new_file(&dir, &format!("audit-log-{stamp}"), "csv")?;
+        let mut out = std::io::BufWriter::new(file);
+        let rows = self.security.export_audit_csv(&permit, &mut out)?;
+        std::io::Write::flush(&mut out).map_err(omnia_security::SecurityError::from)?;
+        tracing::info!(rows, "audit log exported");
+        Ok(AuditExport { path: path.display().to_string(), rows })
+    }
+
+    /// Writes a setting after authorizing it. Every settings write goes
+    /// through here.
+    fn write_setting(&self, key: &str, value: &str) -> Result<(), ApiError> {
+        let _permit = self.security.authorize(Request::new(Actor::User, Action::SettingsWrite, key))?;
+        self.store.set_setting(key, value)?;
+        Ok(())
+    }
+
+    /// Remembers the model for new conversations, only when it changed, so
+    /// sending a message does not record a settings change every time.
+    fn remember_model(&self, model: &str) -> Result<(), ApiError> {
+        let model = model.trim();
+        if self.store.get_setting(DEFAULT_MODEL_KEY)?.as_deref() != Some(model) {
+            self.write_setting(DEFAULT_MODEL_KEY, model)?;
+        }
+        Ok(())
+    }
+
+    /// Sending to the local Ollama is ordinary for the user: allowed and
+    /// recorded, never asked. Cloud providers (M3) are critical.
+    fn authorize_send(&self, conversation_id: Option<&str>) -> Result<Permit, ApiError> {
+        let mut request = Request::new(Actor::User, Action::ProviderSend, omnia_chat::OLLAMA_PROVIDER);
+        if let Some(id) = conversation_id {
+            request = request.in_conversation(id);
+        }
+        Ok(self.security.authorize(request)?)
     }
 
     /// The Ollama client for the address in settings.
@@ -180,6 +288,25 @@ impl Api {
             .unwrap_or_else(|| parse_local_url(Ollama::DEFAULT_URL).expect("the default address is local"));
         Ok(Ollama::new(self.egress.clone(), url))
     }
+}
+
+/// Creates `<stem>.<ext>` in `dir`, or `<stem>-2.<ext>` and so on if it
+/// exists: an export never replaces an earlier file.
+fn create_new_file(
+    dir: &std::path::Path,
+    stem: &str,
+    ext: &str,
+) -> Result<(std::path::PathBuf, std::fs::File), ApiError> {
+    for n in 1..1000 {
+        let name = if n == 1 { format!("{stem}.{ext}") } else { format!("{stem}-{n}.{ext}") };
+        let path = dir.join(name);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(omnia_security::SecurityError::from(e).into()),
+        }
+    }
+    Err(ApiError::new(ErrorCode::Storage, "Could not find a free file name for the export."))
 }
 
 #[cfg(test)]
@@ -302,6 +429,10 @@ mod tests {
             api.set_conversation_model(&conversation_id, "gemma3:4b").unwrap().model.as_deref(),
             Some("gemma3:4b")
         );
+        let asked = api.delete_conversation(&conversation_id).unwrap_err();
+        assert_eq!(asked.code, ErrorCode::ApprovalRequired);
+        let request = asked.approval.unwrap();
+        api.answer_approval(&request.id, ApprovalAnswer::Allow { scope: Scope::Once }).unwrap();
         api.delete_conversation(&conversation_id).unwrap();
         assert_eq!(api.messages(&conversation_id).unwrap_err().code, ErrorCode::NotFound);
         assert_eq!(api.delete_conversation(&conversation_id).unwrap_err().code, ErrorCode::NotFound);
