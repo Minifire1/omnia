@@ -4,7 +4,9 @@
 //! mutex, which makes this crate the single writer the architecture requires.
 //! The schema version lives in SQLite's `user_version` pragma.
 
+mod audit;
 mod conversations;
+mod grants;
 mod migrations;
 mod settings;
 
@@ -13,7 +15,9 @@ use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::{Connection, OpenFlags};
 
+pub use audit::{AuditQuery, AuditRow, GENESIS_HASH, NewAuditRow};
 pub use conversations::{ConversationRow, MessageOutcome, MessageRole, MessageRow, MessageStatus};
+pub use grants::GrantRow;
 pub use migrations::LATEST_SCHEMA_VERSION;
 
 #[derive(Debug, thiserror::Error)]
@@ -60,6 +64,9 @@ impl Store {
         if applied > 0 {
             tracing::info!(applied, version = LATEST_SCHEMA_VERSION, "database migrated");
         }
+        // Someone editing the database by hand may have dropped the guards
+        // that keep the audit log append-only; put them back on every start.
+        conn.execute_batch(audit::GUARDS)?;
         Ok(Self { conn: Mutex::new(conn) })
     }
 

@@ -18,7 +18,6 @@ interface Props {
 export function ConversationHeader({ conversation, model, models, busy, onModel, onRename, onDelete, headingRef }: Props) {
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState("");
-  const [confirmDelete, setConfirmDelete] = useState(false);
 
   // A conversation's model may have been removed from Ollama since; keep it
   // listed so the choice stays visible.
@@ -99,46 +98,20 @@ export function ConversationHeader({ conversation, model, models, busy, onModel,
 
         {conversation && !editing && (
           <div className="chat-actions">
-            {confirmDelete ? (
-              <>
-                <span className="hint">Delete this conversation and its messages?</span>
-                <button type="button" className="button button-danger" onClick={onDelete}>
-                  Delete
-                </button>
-                <button
-                  type="button"
-                  className="button"
-                  autoFocus
-                  onClick={() => {
-                    setConfirmDelete(false);
-                  }}
-                >
-                  Keep
-                </button>
-              </>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  className="button button-quiet"
-                  onClick={() => {
-                    setTitle(conversation.title);
-                    setEditing(true);
-                  }}
-                >
-                  Rename
-                </button>
-                <button
-                  type="button"
-                  className="button button-quiet"
-                  onClick={() => {
-                    setConfirmDelete(true);
-                  }}
-                >
-                  Delete…
-                </button>
-              </>
-            )}
+            <button
+              type="button"
+              className="button button-quiet"
+              onClick={() => {
+                setTitle(conversation.title);
+                setEditing(true);
+              }}
+            >
+              Rename
+            </button>
+            {/* The core asks for approval first, unless a standing permission covers it. */}
+            <button type="button" className="button button-quiet" onClick={onDelete}>
+              Delete
+            </button>
           </div>
         )}
       </div>

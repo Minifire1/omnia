@@ -118,7 +118,7 @@ jobs:
           "OMNIA_E2E_EXE=$((Resolve-Path target/e2e/omnia.exe).Path)" >> $env:GITHUB_ENV
 
       - name: End-to-end tests
-        timeout-minutes: 10
+        timeout-minutes: 15
         env:
           OMNIA_E2E_DEFAULT_LOCATION: "1"
         run: pnpm --filter @omnia/desktop e2e

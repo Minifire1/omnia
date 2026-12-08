@@ -1,7 +1,10 @@
 //! Thin Tauri wrappers: each command forwards to one `Api` method.
 //! Keep logic out of here so it stays testable without a webview.
 
-use omnia_api::{ApiError, AppInfo, ChatEvent, Conversation, Message, OllamaStatus, Preferences, ThemePreference};
+use omnia_api::{
+    ApiError, AppInfo, ApprovalAnswer, AuditChain, AuditExport, AuditFilter, AuditPage, ChatEvent, Conversation, Grant,
+    Message, OllamaStatus, Preferences, ThemePreference,
+};
 use tauri::State;
 use tauri::ipc::Channel;
 
@@ -88,6 +91,42 @@ pub fn set_conversation_model(
 #[tauri::command]
 pub fn delete_conversation(core: State<'_, Core>, conversation_id: String) -> Result<(), ApiError> {
     core.api()?.delete_conversation(&conversation_id)
+}
+
+/// Answers an approval request the core raised. There is deliberately no
+/// command that creates a grant directly, and none takes a subject.
+#[tauri::command]
+pub fn answer_approval(
+    core: State<'_, Core>,
+    request_id: String,
+    answer: ApprovalAnswer,
+) -> Result<Option<Grant>, ApiError> {
+    core.api()?.answer_approval(&request_id, answer)
+}
+
+#[tauri::command]
+pub fn grants(core: State<'_, Core>) -> Result<Vec<Grant>, ApiError> {
+    core.api()?.grants()
+}
+
+#[tauri::command]
+pub fn revoke_grant(core: State<'_, Core>, grant_id: String) -> Result<Grant, ApiError> {
+    core.api()?.revoke_grant(&grant_id)
+}
+
+#[tauri::command]
+pub fn audit_log(core: State<'_, Core>, filter: AuditFilter) -> Result<AuditPage, ApiError> {
+    core.api()?.audit_log(filter)
+}
+
+#[tauri::command]
+pub fn verify_audit_log(core: State<'_, Core>) -> Result<AuditChain, ApiError> {
+    core.api()?.verify_audit_log()
+}
+
+#[tauri::command]
+pub fn export_audit_log(core: State<'_, Core>) -> Result<AuditExport, ApiError> {
+    core.api()?.export_audit_log()
 }
 
 /// Sends reply progress to the webview. If the window is gone the reply

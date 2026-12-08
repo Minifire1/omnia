@@ -4,10 +4,12 @@
 
 OMNIA brings an AI assistant, a personal knowledge base and everyday working tools into one desktop app. It runs on your PC, works offline with local models, and never sends your data to a cloud provider without asking you first and showing exactly what will be sent.
 
-> **Status: early development (v0.2, milestone M1).**
+> **Status: early development (v0.3, milestone M2).**
 > You can chat with the models installed in your local [Ollama](https://ollama.com), fully offline,
-> with conversations saved on your PC. There are no notes, cloud models or permissions screen yet:
-> those arrive in M2 to M4. See the [roadmap](#roadmap).
+> with conversations saved on your PC. Sensitive actions such as deleting a conversation ask for
+> your approval first, and every permission decision is kept in a tamper-evident audit log you can
+> view and export in Settings. There are no notes or cloud models yet: those arrive in M3 and M4.
+> See the [roadmap](#roadmap).
 
 ---
 

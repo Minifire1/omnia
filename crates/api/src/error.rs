@@ -1,8 +1,11 @@
 use omnia_chat::ChatError;
 use omnia_kernel::{DataDirError, EgressError};
+use omnia_security::SecurityError;
 use omnia_store::StoreError;
 use serde::Serialize;
 use ts_rs::TS;
+
+use crate::ApprovalRequest;
 
 /// Stable, machine-readable error kinds. The UI branches on these, never on
 /// the message text.
@@ -24,20 +27,54 @@ pub enum ErrorCode {
     Busy,
     /// An address that is not on this PC.
     NotLocal,
+    /// The action needs the user's approval first; `approval` holds the
+    /// question to show. Answer it, then repeat the action if allowed.
+    ApprovalRequired,
+    /// The action is not permitted, whatever is approved.
+    NotAllowed,
 }
 
 /// The only error shape that crosses into the UI.
 #[derive(Debug, Clone, Serialize, TS, thiserror::Error)]
 #[error("{message}")]
 #[ts(export)]
+#[serde(rename_all = "camelCase")]
 pub struct ApiError {
     pub code: ErrorCode,
     pub message: String,
+    /// Set only with `approval_required`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub approval: Option<Box<ApprovalRequest>>,
 }
 
 impl ApiError {
-    fn new(code: ErrorCode, message: impl Into<String>) -> Self {
-        Self { code, message: message.into() }
+    pub(crate) fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self { code, message: message.into(), approval: None }
+    }
+}
+
+impl From<SecurityError> for ApiError {
+    fn from(err: SecurityError) -> Self {
+        let message = err.to_string();
+        let code = match err {
+            SecurityError::NeedsApproval(request) => {
+                return Self {
+                    code: ErrorCode::ApprovalRequired,
+                    message,
+                    approval: Some(Box::new(ApprovalRequest::from(request.as_ref()))),
+                };
+            }
+            SecurityError::Store(inner) => return inner.into(),
+            SecurityError::Forbidden { .. } => ErrorCode::NotAllowed,
+            SecurityError::UnknownRequest | SecurityError::UnknownGrant => ErrorCode::NotFound,
+            SecurityError::ScopeNotOffered => ErrorCode::InvalidInput,
+            SecurityError::Io(_) => {
+                tracing::error!(error = %err, "file write failed");
+                ErrorCode::Storage
+            }
+        };
+        Self::new(code, message)
     }
 }
 
@@ -68,6 +105,7 @@ impl From<ChatError> for ApiError {
         let message = err.to_string();
         let code = match err {
             ChatError::Store(inner) => return inner.into(),
+            ChatError::NotAuthorized => ErrorCode::NotAllowed,
             ChatError::NotFound => ErrorCode::NotFound,
             ChatError::Busy => ErrorCode::Busy,
             ChatError::EmptyMessage

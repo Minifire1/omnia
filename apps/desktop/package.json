@@ -1,7 +1,7 @@
 {
   "name": "@omnia/desktop",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,7 +10,7 @@
     "lint": "eslint . --max-warnings 0",
     "test": "vitest run",
     "check": "pnpm typecheck && pnpm lint && pnpm test",
-    "e2e": "node --test --test-concurrency=1 e2e/shell.test.js e2e/chat.test.js",
+    "e2e": "node --test --test-concurrency=1 e2e/shell.test.js e2e/chat.test.js e2e/permissions.test.js",
     "tauri": "tauri"
   },
   "dependencies": {

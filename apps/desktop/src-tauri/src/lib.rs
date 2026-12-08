@@ -12,14 +12,14 @@ use omnia_kernel::{DataDir, LogGuard, Redactor, init_logging};
 
 /// What the commands run against: the open core, or the reason it failed.
 pub enum Core {
-    Ready(Api),
+    Ready(Box<Api>),
     Failed(ApiError),
 }
 
 impl Core {
     pub fn open(data_dir: DataDir) -> Self {
         match Api::open(data_dir, env!("CARGO_PKG_VERSION")) {
-            Ok(api) => Self::Ready(api),
+            Ok(api) => Self::Ready(Box::new(api)),
             Err(err) => {
                 tracing::error!(code = ?err.code, error = %err, "core failed to start");
                 Self::Failed(err)
@@ -51,6 +51,12 @@ pub fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
         commands::rename_conversation,
         commands::set_conversation_model,
         commands::delete_conversation,
+        commands::answer_approval,
+        commands::grants,
+        commands::revoke_grant,
+        commands::audit_log,
+        commands::verify_audit_log,
+        commands::export_audit_log,
     ])
 }
 

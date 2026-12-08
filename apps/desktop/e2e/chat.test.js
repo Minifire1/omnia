@@ -122,6 +122,15 @@ describe("M1 local chat", () => {
       assert.ok(!text.includes("Streamed reply"), `${file} contains reply text`);
       assert.match(text, /reply finished/);
     }
+    // Nor does the audit log, though every send is recorded there.
+    const db = new DatabaseSync(join(dataDir, "omnia.db"), { readOnly: true });
+    try {
+      const rows = db.prepare("SELECT * FROM audit_log").all();
+      assert.ok(rows.some((r) => r.action === "provider.send"), "sends were recorded");
+      assert.ok(!JSON.stringify(rows).includes(planted), "the audit log contains message text");
+    } finally {
+      db.close();
+    }
   });
 
   it("stops a reply, keeps the text so far and hangs up on Ollama", async () => {
@@ -195,7 +204,7 @@ describe("M1 local chat", () => {
     try {
       const { page } = app;
       await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
-      await page.getByText("schema 2", { exact: true }).waitFor();
+      await page.getByText("schema 3", { exact: true }).waitFor();
       await setOllamaAddress(page, ollama.url);
       await openChat(page);
       await page.getByText("ollama 0.0.0-mock · 2 models").waitFor();
@@ -247,8 +256,8 @@ describe("M1 local chat", () => {
         () => document.querySelectorAll("[aria-label='Conversations'] li").length === 1,
       );
       await list.getByRole("button", { name: /Lisbon/ }).click();
-      await page.getByRole("button", { name: "Delete…" }).click();
       await page.getByRole("button", { name: "Delete", exact: true }).click();
+      await page.getByRole("dialog", { name: "Delete a conversation" }).getByRole("button", { name: "Allow once" }).click();
       await page.getByText("No titles contain “lisbon”.").waitFor();
       await page.getByRole("searchbox", { name: "Search conversation titles" }).fill("");
       await list.getByRole("button", { name: /Borrowing in Rust/ }).waitFor();

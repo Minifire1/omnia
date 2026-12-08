@@ -16,7 +16,8 @@ apps/desktop/src-tauri/  omnia-app      Surface   Tauri shell, window, startup w
 crates/api/              omnia-api      Surface   Versioned commands and their types (TypeScript generated)
 crates/chat/             omnia-chat     Domain    Conversations: titles, history, one reply at a time, stop, retry
 crates/ai/               omnia-ai       Engine    Model providers; M1 has the Ollama client (streaming)
-crates/store/            omnia-store    Platform  The only SQLite connection, migrations, settings, chat rows
+crates/security/         omnia-security Platform  authorize(), permission tiers, grants, the hash-chained audit log
+crates/store/            omnia-store    Platform  The only SQLite connection, migrations, settings, chat, grant and audit rows
 crates/kernel/           omnia-kernel   Foundation Data folder, logging with redaction, the outbound HTTP client
 ```
 
@@ -32,8 +33,8 @@ already assigns every later concern to a crate. The plan's names map onto it lik
 | `crates/permissions` | `crates/security`                   | M2         |
 | `packages/ui`        | `apps/desktop/src/styles` for now   | when a second UI package needs it |
 
-A crate is created only when the milestone that needs it starts. `ai` and `chat` arrived in M1;
-there is no `knowledge` or `security` crate yet.
+A crate is created only when the milestone that needs it starts. `ai` and `chat` arrived in M1,
+`security` in M2; there is no `knowledge` crate yet.
 
 ## Layers and rules
 
@@ -79,10 +80,12 @@ Dependencies point downward only: Surface → Domain → Engine → Platform →
 | ----------------------- | ------------------------------------------------ |
 | `omnia.db`              | SQLite database, the single source of truth      |
 | `logs/`                 | Rotating log files, secrets redacted             |
+| `exports/`              | Files the user exported (audit log CSV); never overwritten |
 
-Tables (schema 2): `settings` (key/value: `ui.theme`, `ollama.url`, `chat.default_model`),
-`conversations` and `messages`. Ids are UUIDv7 text so records keep a stable identity when sync
-arrives. Deleting a conversation deletes its messages (foreign key cascade).
+Tables (schema 3): `settings` (key/value: `ui.theme`, `ollama.url`, `chat.default_model`),
+`conversations` and `messages`; since M2 `grants`, `audit_log` and `audit_head`. Ids are UUIDv7
+text so records keep a stable identity when sync arrives. Deleting a conversation deletes its
+messages (foreign key cascade).
 
 Schema version is SQLite's `user_version`. Migrations live in `crates/store/src/migrations.rs`;
 never edit a released migration, add a new one.
@@ -139,3 +142,68 @@ core refuses (`invalid_input`, `not_found`, `busy`, `not_local`).
   `test-support`) used by the Rust tests, and `apps/desktop/e2e/mock-ollama.js` plays the same role
   for the end-to-end suite. Behaviour against a real Ollama is checked by hand; see
   [verification/m1.md](verification/m1.md).
+
+## Permissions and audit (M2)
+
+Every sensitive action goes through `Security::authorize()` in `crates/security`:
+
+1. The [policy table](../crates/security/src/policy.rs) gives the action a tier for its subject.
+   The subject is decided by the core from where the call comes from; no command takes one.
+2. **Ordinary** actions are allowed and recorded. **Sensitive** actions are allowed by an unused
+   "once" approval or a standing grant, otherwise they return `approval_required` with a question.
+   **Critical** actions only ever accept a "once" approval: standing grants are ignored for them,
+   even one written into the database by hand.
+3. The decision is appended to the audit log before `authorize()` returns a `Permit`. Domain code
+   requires the permit: `Chat::send`, `Chat::retry` and `Chat::delete` refuse one for another
+   action or resource. If the audit row cannot be written, the action does not happen.
+
+| Action                | Subject `user`      | Subject `assistant` |
+| --------------------- | ------------------- | ------------------- |
+| `settings.write`      | ordinary            | forbidden           |
+| `permission.revoke`   | ordinary            | forbidden           |
+| `provider.send` local | ordinary            | sensitive           |
+| `provider.send` cloud | critical (M3)       | critical            |
+| `conversation.delete` | sensitive           | sensitive           |
+| `data.export`         | sensitive           | sensitive           |
+
+Nothing acts as the assistant yet; its rows are in place for the first agent feature.
+
+**Approvals.** `approval_required` carries an `ApprovalRequest` with the scopes it may be answered
+with. The UI shows it in a modal prompt (`ApprovalProvider`), sends `answer_approval`, and runs the
+command again if it was allowed. The UI can only answer requests the core created (kept in memory
+for 10 minutes); it cannot name the action, resource or subject, and an answer with a scope the
+request did not offer is refused and recorded as a denial. There is no command that creates a
+grant. "Allow once" is kept in memory for 2 minutes and covers one matching action. "Always" and
+"this conversation" become rows in `grants`, listed in Settings, where revoking one takes effect
+on the next check (grants are read from the database every time). A request may carry a binding,
+a digest of exactly what will happen; an approval then only covers that same binding, and standing
+grants never cover bound requests. M3's consent screen uses this for the payload hash.
+
+**Audit log.** `audit_log` rows hold time, subject, action, resource, conversation id, decision and
+reason: ids and names only, never message text or titles. Each row's hash is BLAKE3 over its
+length-prefixed fields plus the previous row's hash, and `audit_head` records the last row.
+Triggers refuse `UPDATE` and `DELETE` and are re-created on every start. On start (and on "Check
+again") the whole chain is verified; an edited, removed, reordered or cut-off row is reported in
+the status bar and in Settings. The log keeps working after a break. This is tamper-evident, not
+tamper-proof: anyone who can write the file can recompute every hash, until rows are signed with a
+device key (decision T1).
+
+**Coverage check.** `apps/desktop/src-tauri/tests/authorize_coverage.rs` reads the command list
+from `build.rs`. Every command must be classified, and every command that writes settings, sends
+to a provider, deletes or writes a file is run and must leave an audit row.
+
+## Choices made in M2
+
+- **Approval by retry, not by waiting.** A sensitive command fails fast with `approval_required`
+  and is simply called again after the answer. Nothing in the core blocks waiting for the UI, so a
+  closed window or a reload cannot leave an action half-approved.
+- **The audit log lives in `omnia.db`.** One file to back up and export, written by the single
+  writer in `omnia-store`. The hash chain format is versioned (`omnia-audit-v1`) so it can change.
+- **BLAKE3** for chain hashes, the same family decision D5 uses for file chunks.
+- **Deleting a conversation is sensitive** and its prompt replaces M1's inline confirmation. A
+  standing grant for it covers every conversation, since each one can only be deleted once.
+- **Checking Ollama's status is not audited.** It sends no user content, Egress keeps it on this
+  PC, and it runs on every window focus, so recording it would bury real decisions.
+- **Property tests: `proptest`** (dev-dependency only) checks random sequences of approvals,
+  grants, revokes and waiting against a reference model.
+

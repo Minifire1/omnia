@@ -15,6 +15,12 @@ const COMMANDS: &[&str] = &[
     "rename_conversation",
     "set_conversation_model",
     "delete_conversation",
+    "answer_approval",
+    "grants",
+    "revoke_grant",
+    "audit_log",
+    "verify_audit_log",
+    "export_audit_log",
 ];
 
 fn main() {

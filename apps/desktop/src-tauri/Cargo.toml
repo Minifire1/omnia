@@ -32,9 +32,11 @@ tauri = { version = "2.13", features = [] }
 tracing.workspace = true
 
 [dev-dependencies]
+omnia-ai = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 tauri = { version = "2.13", features = ["test"] }
 tempfile.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

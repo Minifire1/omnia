@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
@@ -185,12 +185,57 @@ describe("chat", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Lisbon in May" })).toBeInTheDocument();
     expect(list().getByRole("button", { name: /Lisbon in May/ })).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Delete…" }));
-    expect(screen.getByText("Delete this conversation and its messages?")).toBeInTheDocument();
+    // The core asks before deleting. Denying keeps the conversation.
     await user.click(screen.getByRole("button", { name: "Delete" }));
+    let prompt = within(await screen.findByRole("dialog", { name: "Delete a conversation" }));
+    expect(prompt.getByText(/Delete the conversation “Lisbon in May” and all its messages/)).toBeInTheDocument();
+    expect(prompt.getByRole("button", { name: "Deny" })).toHaveFocus();
+    await user.click(prompt.getByRole("button", { name: "Deny" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole("heading", { level: 1, name: "Lisbon in May" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    prompt = within(await screen.findByRole("dialog", { name: "Delete a conversation" }));
+    await user.click(prompt.getByRole("button", { name: "Allow once" }));
     expect(await screen.findByRole("heading", { level: 1, name: "New conversation" })).toBeInTheDocument();
     expect(screen.queryByRole("list", { name: "Conversations" })).not.toBeInTheDocument();
     expect(screen.getByText("No titles contain “lisb”.")).toBeInTheDocument();
+  });
+
+  it("Escape denies an approval, and “always” stops the question until revoked", async () => {
+    const at = new Date(Date.UTC(2026, 11, 8, 10, 0)).toISOString();
+    const conversation = (id: string, title: string) => ({
+      conversation: { id, title, model: "qwen3:8b", createdAt: at, updatedAt: at },
+      messages: [],
+    });
+    const core = fakeCore({ conversations: [conversation("a", "First"), conversation("b", "Second")] });
+    const user = await openApp();
+    const list = async () => within(await screen.findByRole("list", { name: "Conversations" }));
+
+    await user.click((await list()).getByRole("button", { name: /First/ }));
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete a conversation" });
+    fireEvent(dialog, new Event("cancel", { cancelable: true })); // what Escape sends
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(core.conversationIds()).toEqual(["a", "b"]);
+    expect(core.audit().at(-1)).toMatchObject({ action: "conversation.delete", decision: "deny" });
+
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    const prompt = within(await screen.findByRole("dialog"));
+    await user.click(prompt.getByRole("button", { name: "Always allow deleting conversations" }));
+    await screen.findByRole("heading", { level: 1, name: "New conversation" });
+    expect(core.grants()).toHaveLength(1);
+
+    // With the standing permission, the next delete does not ask.
+    await user.click((await list()).getByRole("button", { name: /Second/ }));
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    await screen.findByRole("heading", { level: 1, name: "New conversation" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(core.conversationIds()).toEqual([]);
   });
 
   it("renders Markdown without live links or remote images", async () => {

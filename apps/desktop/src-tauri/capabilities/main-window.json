@@ -18,6 +18,12 @@
     "allow-stop-reply",
     "allow-rename-conversation",
     "allow-set-conversation-model",
-    "allow-delete-conversation"
+    "allow-delete-conversation",
+    "allow-answer-approval",
+    "allow-grants",
+    "allow-revoke-grant",
+    "allow-audit-log",
+    "allow-verify-audit-log",
+    "allow-export-audit-log"
   ]
 }

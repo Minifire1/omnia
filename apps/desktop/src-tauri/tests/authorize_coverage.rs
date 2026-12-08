@@ -1,0 +1,120 @@
+//! Every command the webview can call is classified here, and every one
+//! that changes settings, sends to a provider, deletes or writes files is
+//! run and must leave a row in the audit log, which only `authorize()`
+//! writes. A new command in `build.rs` that is missing from this table fails
+//! the test, and so does a sensitive command that stops calling the checker.
+//!
+//! The commands in `src/commands.rs` are one-line forwards to the `Api`
+//! method of the same name, so the methods are called directly here.
+
+use omnia_api::{Api, ApprovalAnswer, AuditFilter, Scope};
+use omnia_kernel::DataDir;
+
+enum Effect {
+    /// Must record a decision for this action.
+    Audited(&'static str),
+    /// Touches no file, network or setting on its own; the reason says why.
+    Exempt(&'static str),
+}
+use Effect::*;
+
+const EFFECTS: &[(&str, Effect)] = &[
+    ("app_info", Exempt("reads installation facts")),
+    ("preferences", Exempt("reads settings")),
+    ("set_theme", Audited("settings.write")),
+    ("set_ollama_url", Audited("settings.write")),
+    (
+        "ollama_status",
+        Exempt(
+            "asks the local Ollama for its version and models; sends no user content, and Egress refuses non-local hosts",
+        ),
+    ),
+    ("conversations", Exempt("reads the database")),
+    ("messages", Exempt("reads the database")),
+    ("send_message", Audited("provider.send")),
+    ("retry_reply", Audited("provider.send")),
+    ("stop_reply", Exempt("stops a reply that was already authorized; sends nothing")),
+    ("rename_conversation", Exempt("changes a title in the database only")),
+    ("set_conversation_model", Audited("settings.write")),
+    ("delete_conversation", Audited("conversation.delete")),
+    ("answer_approval", Audited("conversation.delete")),
+    ("grants", Exempt("reads the database")),
+    ("revoke_grant", Audited("permission.revoke")),
+    ("audit_log", Exempt("reads the database")),
+    ("verify_audit_log", Exempt("reads the database")),
+    ("export_audit_log", Audited("data.export")),
+];
+
+/// The command names declared in build.rs.
+fn declared_commands() -> Vec<String> {
+    let build = include_str!("../build.rs");
+    let start = build.find("const COMMANDS").expect("build.rs declares COMMANDS");
+    let list = &build[start..build[start..].find("];").unwrap() + start];
+    list.split('"').skip(1).step_by(2).map(str::to_owned).collect()
+}
+
+#[test]
+fn every_declared_command_is_classified() {
+    let declared = declared_commands();
+    assert!(declared.len() >= 19, "parsed {declared:?}");
+    for name in &declared {
+        assert!(EFFECTS.iter().any(|(n, _)| n == name), "{name} is not classified in EFFECTS");
+    }
+    for (name, effect) in EFFECTS {
+        if let Exempt(reason) = effect {
+            assert!(!reason.is_empty(), "{name} needs a reason to be exempt");
+        }
+        assert!(declared.iter().any(|d| d == name), "{name} is classified but not declared");
+    }
+}
+
+fn last_row(api: &Api) -> Option<(i64, String)> {
+    api.audit_log(AuditFilter::default()).unwrap().entries.first().map(|e| (e.seq, e.action.clone()))
+}
+
+#[tokio::test]
+async fn every_sensitive_command_records_a_decision() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = omnia_ai::testing::MockOllama::start().await;
+    let api = Api::open(DataDir::at(tmp.path()), "0.0.0-test").unwrap();
+    let url = mock.url().as_str().to_owned();
+    api.set_ollama_url(&url).unwrap();
+    let id = api.send_message(None, "qwen3:8b", "setup", |_| {}).await.unwrap().conversation_id;
+    let spare = api.send_message(None, "qwen3:8b", "spare", |_| {}).await.unwrap().conversation_id;
+
+    for (name, effect) in EFFECTS {
+        let Audited(action) = effect else { continue };
+        let before = last_row(&api).map(|r| r.0).unwrap_or(0);
+        match *name {
+            "set_theme" => drop(api.set_theme(omnia_api::ThemePreference::Dark).unwrap()),
+            "set_ollama_url" => drop(api.set_ollama_url(&url).unwrap()),
+            "send_message" => drop(api.send_message(Some(&id), "qwen3:8b", "hi", |_| {}).await.unwrap()),
+            "retry_reply" => drop(api.retry_reply(&id, |_| {}).await),
+            "set_conversation_model" => drop(api.set_conversation_model(&id, "gemma3:4b").unwrap()),
+            "delete_conversation" => {
+                let request = api.delete_conversation(&spare).unwrap_err().approval.unwrap();
+                api.answer_approval(&request.id, ApprovalAnswer::Allow { scope: Scope::Once }).unwrap();
+                api.delete_conversation(&spare).unwrap();
+            }
+            "answer_approval" => {
+                let request = api.delete_conversation(&id).unwrap_err().approval.unwrap();
+                api.answer_approval(&request.id, ApprovalAnswer::Deny).unwrap();
+            }
+            "revoke_grant" => {
+                let request = api.export_audit_log().unwrap_err().approval.unwrap();
+                let grant =
+                    api.answer_approval(&request.id, ApprovalAnswer::Allow { scope: Scope::Always }).unwrap().unwrap();
+                api.revoke_grant(&grant.id).unwrap();
+            }
+            "export_audit_log" => {
+                let request = api.export_audit_log().unwrap_err().approval.unwrap();
+                api.answer_approval(&request.id, ApprovalAnswer::Allow { scope: Scope::Once }).unwrap();
+                api.export_audit_log().unwrap();
+            }
+            other => panic!("no scenario for audited command {other}"),
+        }
+        let (seq, last) = last_row(&api).expect("a row was written");
+        assert!(seq > before, "{name} wrote no audit row");
+        assert_eq!(last, *action, "{name} must record {action}");
+    }
+}

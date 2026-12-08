@@ -11,6 +11,8 @@ pub struct AppInfo {
     pub schema_version: u32,
     pub data_dir: String,
     pub logs_dir: String,
+    /// The audit chain check made when OMNIA started (or last re-checked).
+    pub audit_chain: crate::AuditChain,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
