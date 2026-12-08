@@ -144,6 +144,8 @@ describe("M1 local chat", () => {
       await openChat(page);
       await send(page, "Count slowly");
       await messages(page).getByText(/w3 /).waitFor();
+      // The box empties on send, not when the reply ends.
+      assert.equal(await page.getByRole("textbox", { name: "Message" }).inputValue(), "");
       await page.getByRole("button", { name: "Stop" }).click();
       await messages(page).getByText("stopped", { exact: true }).waitFor();
       await page.getByRole("button", { name: "Send" }).waitFor();

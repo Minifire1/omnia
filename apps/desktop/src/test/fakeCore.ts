@@ -27,7 +27,7 @@ import type {
 
 export const INFO: AppInfo = {
   apiVersion: 3,
-  appVersion: "0.3.0",
+  appVersion: "0.3.1",
   schemaVersion: 3,
   dataDir: "C:\\Users\\test\\AppData\\Local\\OMNIA",
   logsDir: "C:\\Users\\test\\AppData\\Local\\OMNIA\\logs",
@@ -62,6 +62,8 @@ export type ReplyScript =
 interface Options {
   startupError?: ApiError;
   setThemeError?: ApiError;
+  /** Refuses `send_message` before anything is saved. */
+  sendError?: ApiError;
   status?: OllamaStatus;
   defaultModel?: string | null;
   conversations?: { conversation: Conversation; messages: Message[] }[];
@@ -253,6 +255,7 @@ export function fakeCore(options: Options = {}) {
         return list ? list.map((m) => ({ ...m })) : fail("not_found", "This conversation no longer exists.");
       }
       case "send_message": {
+        if (options.sendError) throw options.sendError;
         const text = String(args.text);
         const model = String(args.model);
         if (!text.trim()) fail("invalid_input", "Write a message first.");
