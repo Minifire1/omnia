@@ -4,8 +4,8 @@
 
 OMNIA brings an AI assistant, a personal knowledge base and everyday working tools into one desktop app. It runs on your PC, works offline with local models, and never sends your data to a cloud provider without asking you first and showing exactly what will be sent.
 
-> **Status: planning complete for V1. There is no code in this repository yet.**
-> The V1 scope and the architecture are decided. Implementation starts with milestone M0.
+> **Status: milestone M0 (Foundations).** The app shell builds, installs and stores its data,
+> but it has no features yet. Chat arrives in M1 and notes in M4.
 
 ---
 
@@ -140,11 +140,14 @@ A few rules hold everywhere:
 - **V1:** data is not encrypted at rest beyond what Windows provides. The one API key lives in Windows Credential Manager.
 - **With the vault (after V1):** a master password locks the whole workspace (database, indexes and internal files), with a one-time recovery key. Existing data is encrypted in a single migration. Losing both the password and the recovery key means the data is gone; there is no backdoor.
 
+The code map, the crate names and the rules above as they apply to the code are in
+[docs/architecture.md](docs/architecture.md). The provisional design system is in
+[docs/design.md](docs/design.md).
+
 ### Still open
 
-- Project licence.
-- Visual design direction (written down in `docs/design.md` during M0).
-- UI end-to-end test tooling and the SQLite access library, to be confirmed in M0.
+- Visual design direction: [docs/design.md](docs/design.md) holds a provisional proposal that
+  has not been reviewed yet.
 
 ## How the project will be built
 
@@ -156,8 +159,42 @@ A few rules hold everywhere:
 
 ## Getting started
 
-There is nothing to build or run yet. Setup instructions will be added with milestone M0.
+### Install a build
+
+Every CI run on GitHub produces an unsigned `.msi` installer (artifact `omnia-windows-msi`). Windows
+SmartScreen warns about unsigned installers; choose "More info" and "Run anyway". OMNIA keeps its
+data in `%LOCALAPPDATA%\OMNIA`, and uninstalling leaves that folder in place.
+
+### Develop
+
+Requirements on Windows 10/11 x64:
+
+- [Rust](https://rustup.rs) (stable, 1.92 or newer) with the MSVC toolchain
+- Node.js 22.13 or newer and [pnpm](https://pnpm.io) 10 (`corepack enable` picks the pinned version)
+- Microsoft WebView2 runtime (preinstalled on Windows 11)
+
+```powershell
+pnpm install
+pnpm dev          # runs the app with hot reload
+pnpm build        # builds the .msi into target/release/bundle/msi
+```
+
+Checks, the same ones CI runs:
+
+```powershell
+pnpm --filter @omnia/desktop check     # TypeScript, ESLint, Vitest
+pnpm --filter @omnia/desktop exec vite build
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace                 # also regenerates TypeScript bindings
+pnpm --filter @omnia/desktop tauri build --no-bundle --features e2e-devtools
+$env:OMNIA_E2E_EXE = "$PWD\target\release\omnia.exe"; pnpm --filter @omnia/desktop e2e
+```
+
+`cargo test` needs `apps/desktop/dist` to exist, so run the Vite build once first. Set
+`OMNIA_DATA_DIR` to run the app against a different data folder, and `OMNIA_LOG=debug` for more
+detailed logs.
 
 ## Licence
 
-TBD. OMNIA is intended to be free to use, with no paid licences and no mandatory account.
+OMNIA is free software, released under the [GNU General Public License v3.0](LICENSE). It is free to use, with no paid licences and no mandatory account.

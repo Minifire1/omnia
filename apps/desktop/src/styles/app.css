@@ -1,0 +1,328 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: var(--font-ui);
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+  color: var(--ink-body);
+  background: var(--surface-page);
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+p,
+dl,
+dd {
+  margin: 0;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: var(--focus-width) solid var(--accent);
+  outline-offset: var(--focus-offset);
+}
+
+/* Headings that receive focus programmatically do not need a ring. */
+[tabindex="-1"]:focus {
+  outline: none;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: var(--text-meta);
+}
+
+.label {
+  font-family: var(--font-mono);
+  font-size: var(--text-meta);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+/* ---- Shell layout ---- */
+
+.shell {
+  display: grid;
+  grid-template-columns: var(--sidebar-width) 1fr;
+  grid-template-rows: 1fr var(--statusbar-height);
+  height: 100%;
+}
+
+.shell-main {
+  overflow: auto;
+  border-left: var(--border-hairline) solid var(--rule);
+}
+
+/* ---- Sidebar ---- */
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  padding: var(--space-5) 0;
+  background: var(--surface-frame);
+}
+
+.wordmark {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-1);
+  padding: 0 var(--space-4);
+  font-family: var(--font-display);
+  font-size: var(--text-title);
+  font-weight: var(--weight-strong);
+  letter-spacing: 0.14em;
+  color: var(--ink-strong);
+}
+
+.wordmark-dot {
+  width: 6px;
+  height: 6px;
+  background: var(--accent);
+}
+
+.nav-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nav-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+  padding: var(--space-2) var(--space-4);
+  border: 0;
+  border-left: var(--border-marker) solid transparent;
+  background: transparent;
+  text-align: left;
+  color: var(--ink-body);
+  cursor: pointer;
+  transition: background-color var(--duration-fast) linear;
+}
+
+.nav-item:hover {
+  background: var(--surface-page);
+}
+
+.nav-item[aria-current="page"] {
+  border-left-color: var(--accent);
+  background: var(--surface-page);
+  color: var(--ink-strong);
+  font-weight: var(--weight-medium);
+}
+
+.nav-item:focus-visible {
+  outline-offset: calc(var(--focus-width) * -1);
+}
+
+.nav-shortcut {
+  color: var(--ink-muted);
+}
+
+/* ---- Status bar ---- */
+
+.statusbar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: 0 var(--space-4);
+  border-top: var(--border-hairline) solid var(--rule);
+  background: var(--surface-frame);
+  color: var(--ink-muted);
+}
+
+.statusbar-sep {
+  width: var(--border-hairline);
+  height: 12px;
+  background: var(--rule-strong);
+}
+
+/* ---- Sections ---- */
+
+.section {
+  max-width: var(--content-max);
+  padding: var(--space-7) var(--space-6);
+}
+
+.section-heading {
+  margin-top: var(--space-2);
+  font-family: var(--font-display);
+  font-size: var(--text-page);
+  font-weight: var(--weight-strong);
+  line-height: var(--leading-tight);
+  color: var(--ink-strong);
+}
+
+.section-body {
+  margin-top: var(--space-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.empty-state {
+  padding-left: var(--space-4);
+  border-left: var(--border-hairline) solid var(--rule-strong);
+}
+
+.empty-state p {
+  font-size: var(--text-lead);
+  color: var(--ink-body);
+}
+
+.empty-state .label {
+  display: block;
+  margin-top: var(--space-3);
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-top: var(--space-4);
+  border-top: var(--border-hairline) solid var(--rule);
+}
+
+.group-title {
+  font-size: var(--text-lead);
+  font-weight: var(--weight-strong);
+  color: var(--ink-strong);
+}
+
+.hint {
+  font-size: var(--text-small);
+  color: var(--ink-muted);
+}
+
+/* ---- Segmented radio control ---- */
+
+.segmented {
+  display: inline-flex;
+  align-self: flex-start;
+  margin: 0;
+  padding: 0;
+  border: var(--border-hairline) solid var(--rule-strong);
+  border-radius: var(--radius-control);
+}
+
+.segmented legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.segment {
+  position: relative;
+}
+
+.segment + .segment {
+  border-left: var(--border-hairline) solid var(--rule-strong);
+}
+
+.segment input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  margin: 0;
+  cursor: pointer;
+}
+
+.segment span {
+  display: block;
+  padding: var(--space-1) var(--space-4);
+  color: var(--ink-body);
+}
+
+.segment input:checked + span {
+  background: var(--accent-wash);
+  color: var(--ink-strong);
+  font-weight: var(--weight-medium);
+  box-shadow: inset 0 calc(var(--border-marker) * -1) 0 var(--accent);
+}
+
+.segment input:focus-visible + span {
+  outline: var(--focus-width) solid var(--accent);
+  outline-offset: var(--focus-offset);
+}
+
+/* ---- Facts list (About this installation) ---- */
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  column-gap: var(--space-5);
+  row-gap: var(--space-2);
+}
+
+.facts dt {
+  color: var(--ink-muted);
+}
+
+.facts dd {
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  color: var(--ink-strong);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* ---- Inline error notice ---- */
+
+.notice-error {
+  padding: var(--space-2) var(--space-3);
+  border-left: var(--border-marker) solid var(--danger);
+  background: var(--danger-wash);
+  color: var(--ink-strong);
+}
+
+/* ---- Startup failure screen ---- */
+
+.fatal {
+  max-width: var(--content-max);
+  margin: 0 auto;
+  padding: var(--space-7) var(--space-6);
+}
+
+.fatal .label {
+  color: var(--danger);
+}
+
+.fatal-message {
+  margin-top: var(--space-4);
+  font-size: var(--text-lead);
+}
+
+.fatal-code {
+  margin-top: var(--space-4);
+  color: var(--ink-muted);
+}
+
+.loading {
+  padding: var(--space-6);
+  color: var(--ink-muted);
+}

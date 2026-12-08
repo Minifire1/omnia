@@ -1,0 +1,18 @@
+[package]
+name = "omnia-store"
+description = "Platform layer: the only owner of the SQLite database, its migrations and its connection."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+rusqlite.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

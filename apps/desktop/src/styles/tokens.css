@@ -1,0 +1,92 @@
+/*
+ * OMNIA design tokens (M0, provisional).
+ * docs/design.md explains each choice. Components use only these variables;
+ * never hard-code a colour, size or font in a component stylesheet.
+ */
+
+:root {
+  /* Type: Windows system faces, no downloaded fonts (OMNIA works offline). */
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+
+  --text-meta: 0.75rem; /* 12px: shortcuts, status bar, labels */
+  --text-small: 0.8125rem; /* 13px: secondary text */
+  --text-body: 0.875rem; /* 14px: default UI text */
+  --text-lead: 1rem; /* 16px: reading text, empty-state copy */
+  --text-title: 1.25rem; /* 20px: group titles */
+  --text-page: 1.625rem; /* 26px: section headings */
+
+  --leading-tight: 1.25;
+  --leading-body: 1.5;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-strong: 600;
+  --tracking-label: 0.06em;
+
+  /* Spacing: 4px grid. */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+
+  /* Lines instead of shadows: structure comes from hairline rules. */
+  --border-hairline: 1px;
+  --border-marker: 2px;
+  --radius-control: 2px;
+  --radius-none: 0;
+
+  --sidebar-width: 216px;
+  --statusbar-height: 26px;
+  --content-max: 720px;
+
+  --focus-width: 2px;
+  --focus-offset: 2px;
+  --duration-fast: 90ms;
+}
+
+/* Light: "paper". Warm off-white, near-black ink, one oxide accent. */
+:root,
+:root[data-theme="light"] {
+  color-scheme: light;
+  --surface-frame: #ebe8e1; /* sidebar and status bar */
+  --surface-page: #f8f7f3; /* main working area */
+  --surface-raised: #ffffff; /* inputs, selected segments */
+  --ink-strong: #1c1b19;
+  --ink-body: #34322e;
+  --ink-muted: #625e57;
+  --rule: #d6d2c8;
+  --rule-strong: #b3ada1;
+  --accent: #b0441a;
+  --accent-ink: #ffffff;
+  --accent-wash: #f3e2d8;
+  --danger: #a3261c;
+  --danger-wash: #f6e0dc;
+}
+
+/* Dark: "graphite". Same structure, lifted accent for contrast. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface-frame: #151514;
+  --surface-page: #1c1c1a;
+  --surface-raised: #262623;
+  --ink-strong: #efebe3;
+  --ink-body: #d6d1c7;
+  --ink-muted: #a29d93;
+  --rule: #31302c;
+  --rule-strong: #4a4843;
+  --accent: #ec7a45;
+  --accent-ink: #1a0d06;
+  --accent-wash: #3a2418;
+  --danger: #f0786c;
+  --danger-wash: #3b1f1c;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-fast: 0ms;
+  }
+}
