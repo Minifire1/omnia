@@ -1,6 +1,6 @@
 [package]
 name = "omnia-kernel"
-description = "Foundation layer: data folder, configuration and logging. Knows no domain types."
+description = "Foundation layer: data folder, logging and the single outbound HTTP client. Knows no domain types."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,10 +9,12 @@ publish.workspace = true
 [dependencies]
 dirs.workspace = true
 regex.workspace = true
+reqwest.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

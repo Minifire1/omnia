@@ -1,0 +1,280 @@
+//! Conversations end to end against the fake Ollama server and an
+//! in-memory database.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use omnia_ai::Ollama;
+use omnia_ai::testing::{ChatScript, MockOllama};
+use omnia_chat::{Chat, ChatError, Update};
+use omnia_kernel::{Egress, Url};
+use omnia_store::{MessageRole, MessageStatus, Store};
+
+struct Fixture {
+    mock: MockOllama,
+    chat: Arc<Chat>,
+    store: Arc<Store>,
+}
+
+async fn fixture() -> Fixture {
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    Fixture { mock: MockOllama::start().await, chat: Arc::new(Chat::new(store.clone()).unwrap()), store }
+}
+
+impl Fixture {
+    fn ollama(&self) -> Ollama {
+        Ollama::new(Egress::new(), self.mock.url())
+    }
+}
+
+fn recorder() -> (Arc<std::sync::Mutex<Vec<Update>>>, impl FnMut(Update) + Send) {
+    let updates = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink_updates = updates.clone();
+    (updates, move |u| sink_updates.lock().unwrap().push(u))
+}
+
+#[tokio::test]
+async fn first_message_creates_a_titled_conversation_and_streams_the_reply() {
+    let f = fixture().await;
+    f.mock.script(ChatScript::Reply {
+        thinking: vec!["Short answer.".into()],
+        content: vec!["Borrowing ".into(), "rules.".into()],
+        chunk_delay: Duration::ZERO,
+    });
+    let (updates, mut sink) = recorder();
+    let reply =
+        f.chat.send(&f.ollama(), None, "qwen3:8b", "What is borrowing?\nKeep it short.", &mut sink).await.unwrap();
+
+    assert_eq!(reply.status, MessageStatus::Complete);
+    assert_eq!(reply.content, "Borrowing rules.");
+    assert_eq!(reply.thinking.as_deref(), Some("Short answer."));
+    assert_eq!(reply.model.as_deref(), Some("qwen3:8b"));
+    assert_eq!(reply.eval_duration_ms, Some(250));
+
+    let updates = updates.lock().unwrap();
+    let Update::Started { conversation, user, reply: started } = &updates[0] else { panic!("{:?}", updates[0]) };
+    assert_eq!(conversation.title, "What is borrowing?");
+    assert_eq!(conversation.model.as_deref(), Some("qwen3:8b"));
+    assert_eq!(user.as_ref().unwrap().content, "What is borrowing?\nKeep it short.");
+    assert_eq!(started.status, MessageStatus::Streaming);
+    assert_eq!(
+        &updates[1..],
+        [
+            Update::Thinking("Short answer.".into()),
+            Update::Content("Borrowing ".into()),
+            Update::Content("rules.".into())
+        ]
+    );
+
+    let saved = f.chat.messages(&conversation.id).unwrap();
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[1], reply);
+}
+
+#[tokio::test]
+async fn follow_ups_send_the_whole_history_without_reasoning() {
+    let f = fixture().await;
+    f.mock.script(ChatScript::Reply {
+        thinking: vec!["private reasoning".into()],
+        content: vec!["Four.".into()],
+        chunk_delay: Duration::ZERO,
+    });
+    let (_, mut sink) = recorder();
+    let first = f.chat.send(&f.ollama(), None, "qwen3:8b", "2+2?", &mut sink).await.unwrap();
+    f.chat.send(&f.ollama(), Some(&first.conversation_id), "qwen3:8b", "Times 3?", &mut sink).await.unwrap();
+
+    let second = &f.mock.chat_requests()[1];
+    let messages = second["messages"].as_array().unwrap();
+    let pairs: Vec<_> =
+        messages.iter().map(|m| (m["role"].as_str().unwrap(), m["content"].as_str().unwrap())).collect();
+    assert_eq!(pairs, [("user", "2+2?"), ("assistant", "Four."), ("user", "Times 3?")]);
+    assert!(!second.to_string().contains("private reasoning"));
+}
+
+#[tokio::test]
+async fn the_model_is_chosen_per_conversation() {
+    let f = fixture().await;
+    let (_, mut sink) = recorder();
+    let a = f.chat.send(&f.ollama(), None, "qwen3:8b", "one", &mut sink).await.unwrap();
+    let b = f.chat.send(&f.ollama(), None, "llama3.2:3b", "two", &mut sink).await.unwrap();
+    f.chat.send(&f.ollama(), Some(&a.conversation_id), "mistral:7b", "three", &mut sink).await.unwrap();
+
+    let model = |id: &str| f.store.conversation(id).unwrap().unwrap().model;
+    assert_eq!(model(&a.conversation_id).as_deref(), Some("mistral:7b"));
+    assert_eq!(model(&b.conversation_id).as_deref(), Some("llama3.2:3b"));
+    let sent: Vec<_> = f.mock.chat_requests().iter().map(|r| r["model"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(sent, ["qwen3:8b", "llama3.2:3b", "mistral:7b"]);
+
+    f.chat.set_model(&b.conversation_id, "qwen3:8b").unwrap();
+    assert_eq!(model(&b.conversation_id).as_deref(), Some("qwen3:8b"));
+}
+
+#[tokio::test]
+async fn stop_keeps_the_text_so_far_and_hangs_up_on_ollama() {
+    let f = fixture().await;
+    f.mock.script(ChatScript::Reply {
+        thinking: vec![],
+        content: (0..200).map(|i| format!("w{i} ")).collect(),
+        chunk_delay: Duration::from_millis(10),
+    });
+    let chat = f.chat.clone();
+    let conversation = Arc::new(std::sync::Mutex::new(None::<String>));
+    let seen = conversation.clone();
+    let mut pieces = 0;
+    let mut sink = move |u: Update| match u {
+        Update::Started { conversation, .. } => *seen.lock().unwrap() = Some(conversation.id),
+        Update::Content(_) => {
+            pieces += 1;
+            if pieces == 3 {
+                let id = seen.lock().unwrap().clone().unwrap();
+                assert!(chat.stop(&id), "a reply is running");
+            }
+        }
+        Update::Thinking(_) => {}
+    };
+    let reply = f.chat.send(&f.ollama(), None, "qwen3:8b", "Count", &mut sink).await.unwrap();
+
+    assert_eq!(reply.status, MessageStatus::Stopped);
+    assert_eq!(reply.content, "w0 w1 w2 ");
+    let id = conversation.lock().unwrap().clone().unwrap();
+    assert!(!f.chat.stop(&id), "nothing is running any more");
+    for _ in 0..100 {
+        if f.mock.abandoned_replies() == 1 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("Ollama kept generating after stop");
+}
+
+#[tokio::test]
+async fn failures_are_saved_in_the_transcript_and_can_be_retried() {
+    let f = fixture().await;
+    f.mock.script(ChatScript::ModelMissing);
+    let (_, mut sink) = recorder();
+    let failed = f.chat.send(&f.ollama(), None, "mistral:7b", "Hello", &mut sink).await.unwrap();
+    assert_eq!(failed.status, MessageStatus::Failed);
+    assert_eq!(failed.error_code.as_deref(), Some("model_not_found"));
+    assert!(failed.error_message.as_deref().unwrap().contains("ollama pull mistral:7b"));
+
+    let id = failed.conversation_id.clone();
+    let retried = f.chat.retry(&f.ollama(), &id, &mut sink).await.unwrap();
+    assert_eq!(retried.status, MessageStatus::Complete);
+    let saved = f.chat.messages(&id).unwrap();
+    assert_eq!(saved.iter().map(|m| m.role).collect::<Vec<_>>(), [MessageRole::User, MessageRole::Assistant]);
+    assert_eq!(saved[1].id, retried.id, "the failed reply was replaced");
+
+    // The retry sent the original question again, and only once.
+    let retry_request = &f.mock.chat_requests()[1];
+    assert_eq!(retry_request["messages"].as_array().unwrap().len(), 1);
+    assert!(matches!(f.chat.retry(&f.ollama(), &id, &mut sink).await, Err(ChatError::NothingToRetry)));
+}
+
+#[tokio::test]
+async fn ollama_not_running_is_a_failed_reply_with_an_explanation() {
+    let f = fixture().await;
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let down = Ollama::new(Egress::new(), Url::parse(&format!("http://127.0.0.1:{port}")).unwrap());
+    let (_, mut sink) = recorder();
+    let reply = f.chat.send(&down, None, "qwen3:8b", "Anyone there?", &mut sink).await.unwrap();
+    assert_eq!(reply.status, MessageStatus::Failed);
+    assert_eq!(reply.error_code.as_deref(), Some("ollama_unreachable"));
+    assert!(reply.error_message.unwrap().contains("Ollama is not running"));
+}
+
+#[tokio::test]
+async fn a_cut_reply_keeps_its_partial_text() {
+    let f = fixture().await;
+    f.mock.script(ChatScript::DropAfter(vec!["Half".into()]));
+    let (_, mut sink) = recorder();
+    let reply = f.chat.send(&f.ollama(), None, "qwen3:8b", "Go", &mut sink).await.unwrap();
+    assert_eq!(reply.status, MessageStatus::Failed);
+    assert_eq!(reply.content, "Half");
+    assert_eq!(reply.error_code.as_deref(), Some("interrupted"));
+}
+
+#[tokio::test]
+async fn one_reply_at_a_time_per_conversation() {
+    let f = fixture().await;
+    let (_, mut sink) = recorder();
+    let first = f.chat.send(&f.ollama(), None, "qwen3:8b", "Hi", &mut sink).await.unwrap();
+    let id = first.conversation_id.clone();
+
+    f.mock.script(ChatScript::Reply {
+        thinking: vec![],
+        content: (0..100).map(|i| format!("{i} ")).collect(),
+        chunk_delay: Duration::from_millis(10),
+    });
+    let chat = f.chat.clone();
+    let ollama = f.ollama();
+    let busy_id = id.clone();
+    let slow = tokio::spawn(async move {
+        let mut sink = |_| {};
+        chat.send(&ollama, Some(&busy_id), "qwen3:8b", "Long one", &mut sink).await
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let second = f.chat.send(&f.ollama(), Some(&id), "qwen3:8b", "Me too", &mut sink).await;
+    assert!(matches!(second, Err(ChatError::Busy)), "{second:?}");
+    // Another conversation is not blocked.
+    f.chat.send(&f.ollama(), None, "qwen3:8b", "Elsewhere", &mut sink).await.unwrap();
+
+    f.chat.stop(&id);
+    assert_eq!(slow.await.unwrap().unwrap().status, MessageStatus::Stopped);
+    // Free again.
+    f.chat.send(&f.ollama(), Some(&id), "qwen3:8b", "Now?", &mut sink).await.unwrap();
+}
+
+#[tokio::test]
+async fn invalid_input_is_rejected_before_anything_is_saved() {
+    let f = fixture().await;
+    let (_, mut sink) = recorder();
+    let ollama = f.ollama();
+    assert!(matches!(f.chat.send(&ollama, None, "qwen3:8b", "  \n ", &mut sink).await, Err(ChatError::EmptyMessage)));
+    assert!(matches!(f.chat.send(&ollama, None, " ", "Hi", &mut sink).await, Err(ChatError::NoModel)));
+    let huge = "x".repeat(omnia_chat::MAX_MESSAGE_CHARS + 1);
+    assert!(matches!(
+        f.chat.send(&ollama, None, "qwen3:8b", &huge, &mut sink).await,
+        Err(ChatError::MessageTooLong { .. })
+    ));
+    assert!(matches!(f.chat.send(&ollama, Some("nope"), "qwen3:8b", "Hi", &mut sink).await, Err(ChatError::NotFound)));
+    assert!(f.chat.conversations("").unwrap().is_empty());
+    assert!(f.mock.chat_requests().is_empty());
+}
+
+#[tokio::test]
+async fn rename_search_and_delete() {
+    let f = fixture().await;
+    let (_, mut sink) = recorder();
+    let reply = f.chat.send(&f.ollama(), None, "qwen3:8b", "Plan a trip to Lisbon", &mut sink).await.unwrap();
+    let id = reply.conversation_id;
+    f.chat.send(&f.ollama(), None, "qwen3:8b", "Rust question", &mut sink).await.unwrap();
+
+    assert_eq!(f.chat.rename(&id, "  Lisbon in May  ").unwrap().title, "Lisbon in May");
+    assert!(matches!(f.chat.rename(&id, "   "), Err(ChatError::InvalidTitle)));
+    assert!(matches!(f.chat.rename(&id, &"t".repeat(201)), Err(ChatError::InvalidTitle)));
+    assert!(matches!(f.chat.rename("nope", "x"), Err(ChatError::NotFound)));
+
+    let found: Vec<_> = f.chat.conversations(" lisbon ").unwrap().into_iter().map(|c| c.title).collect();
+    assert_eq!(found, ["Lisbon in May"]);
+
+    f.chat.delete(&id).unwrap();
+    assert!(matches!(f.chat.messages(&id), Err(ChatError::NotFound)));
+    assert_eq!(f.chat.conversations("").unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn replies_cut_off_by_a_restart_become_retryable() {
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    store.create_conversation("c1", "t", Some("qwen3:8b")).unwrap();
+    store.insert_message("u1", "c1", MessageRole::User, "Hi", None, MessageStatus::Complete).unwrap();
+    store.insert_message("a1", "c1", MessageRole::Assistant, "", Some("qwen3:8b"), MessageStatus::Streaming).unwrap();
+
+    let chat = Chat::new(store.clone()).unwrap();
+    assert_eq!(chat.messages("c1").unwrap()[1].status, MessageStatus::Interrupted);
+
+    let mock = MockOllama::start().await;
+    let mut sink = |_| {};
+    let reply = chat.retry(&Ollama::new(Egress::new(), mock.url()), "c1", &mut sink).await.unwrap();
+    assert_eq!(reply.status, MessageStatus::Complete);
+}

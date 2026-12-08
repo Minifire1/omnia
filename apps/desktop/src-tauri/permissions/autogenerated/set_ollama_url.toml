@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-ollama-url"
+description = "Enables the set_ollama_url command without any pre-configured scope."
+commands.allow = ["set_ollama_url"]
+
+[[permission]]
+identifier = "deny-set-ollama-url"
+description = "Denies the set_ollama_url command without any pre-configured scope."
+commands.deny = ["set_ollama_url"]
