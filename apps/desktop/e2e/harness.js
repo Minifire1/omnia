@@ -23,6 +23,20 @@ async function freePort() {
   });
 }
 
+/** WebView2 keeps its browser processes per app identifier. */
+const WEBVIEW_DATA_MARKER = "dev.omnia.workspace";
+
+/** How many WebView2 processes still belong to OMNIA (they lock its profile). */
+function omniaWebviewProcesses() {
+  const script =
+    "@(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'msedgewebview2.exe' -and " +
+    `$_.CommandLine -like '*${WEBVIEW_DATA_MARKER}*' }).Count`;
+  const result = spawnSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8" });
+  return Number.parseInt(result.stdout.trim(), 10) || 0;
+}
+
+class AppExited extends Error {}
+
 async function waitFor(check, timeoutMs, what) {
   const deadline = Date.now() + timeoutMs;
   let lastError;
@@ -31,6 +45,7 @@ async function waitFor(check, timeoutMs, what) {
       const value = await check();
       if (value) return value;
     } catch (e) {
+      if (e instanceof AppExited) throw e;
       lastError = e;
     }
     await new Promise((r) => setTimeout(r, 100));
@@ -50,7 +65,12 @@ export async function launch(dataDir) {
   else env.OMNIA_DATA_DIR = dataDir;
 
   const startedAt = performance.now();
-  const child = spawn(EXE, [], { env, stdio: "ignore" });
+  const child = spawn(EXE, [], { env, stdio: ["ignore", "ignore", "pipe"] });
+  let stderr = "";
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+  });
   let exitCode;
   const exited = new Promise((resolve) =>
     child.once("exit", (code) => {
@@ -60,18 +80,31 @@ export async function launch(dataDir) {
   );
   let browser;
 
+  /**
+   * Closes the window the way a user would, so WebView2 shuts down cleanly,
+   * and waits until its processes are gone. Starting the next instance while
+   * they still hold the WebView2 profile makes the new instance fail.
+   */
   async function close() {
     await browser?.close().catch(() => undefined);
-    // Ends omnia.exe and its WebView2 child processes.
-    if (exitCode === undefined) spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+    if (exitCode === undefined) {
+      spawnSync("taskkill", ["/PID", String(child.pid), "/T"], { stdio: "ignore" });
+      const timeout = new Promise((resolve) => setTimeout(() => resolve("timeout"), 10_000));
+      if ((await Promise.race([exited, timeout])) === "timeout") {
+        spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+      }
+    }
     await exited;
+    await waitFor(() => omniaWebviewProcesses() === 0, 15_000, "WebView2 processes to exit");
   }
 
   try {
     const endpoint = `http://127.0.0.1:${port}`;
     await waitFor(
       async () => {
-        if (exitCode !== undefined) throw new Error(`omnia.exe exited early with code ${exitCode}`);
+        if (exitCode !== undefined) {
+          throw new AppExited(`omnia.exe exited early with code ${exitCode}. stderr:\n${stderr.trim() || "(empty)"}`);
+        }
         return (await fetch(`${endpoint}/json/version`)).ok;
       },
       30_000,
