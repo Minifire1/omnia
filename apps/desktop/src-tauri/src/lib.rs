@@ -12,14 +12,14 @@ use omnia_kernel::{DataDir, LogGuard, Redactor, init_logging};
 
 /// What the commands run against: the open core, or the reason it failed.
 pub enum Core {
-    Ready(Api),
+    Ready(Box<Api>),
     Failed(ApiError),
 }
 
 impl Core {
     pub fn open(data_dir: DataDir) -> Self {
         match Api::open(data_dir, env!("CARGO_PKG_VERSION")) {
-            Ok(api) => Self::Ready(api),
+            Ok(api) => Self::Ready(Box::new(api)),
             Err(err) => {
                 tracing::error!(code = ?err.code, error = %err, "core failed to start");
                 Self::Failed(err)
