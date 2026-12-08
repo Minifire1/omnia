@@ -918,3 +918,170 @@ button {
     gap: var(--space-3);
   }
 }
+
+/* ---- Permissions and audit (M2) ---- */
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-small);
+}
+
+.data-table caption {
+  padding-bottom: var(--space-2);
+  text-align: left;
+}
+
+.data-table th,
+.data-table td {
+  padding: var(--space-1) var(--space-3) var(--space-1) 0;
+  border-bottom: var(--border-hairline) solid var(--rule);
+  text-align: left;
+  vertical-align: baseline;
+}
+
+.data-table th {
+  font-weight: var(--weight-medium);
+  color: var(--ink-muted);
+}
+
+.data-table td:last-child,
+.data-table th:last-child {
+  padding-right: 0;
+}
+
+.data-table-scroll {
+  overflow-x: auto;
+}
+
+.permissions-empty {
+  padding-left: var(--space-3);
+  border-left: var(--border-hairline) solid var(--rule-strong);
+  color: var(--ink-body);
+}
+
+.audit-chain {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
+  border-left: var(--border-marker) solid var(--rule-strong);
+  font-size: var(--text-small);
+  color: var(--ink-body);
+}
+
+.audit-chain[data-intact="false"] {
+  border-left-color: var(--danger);
+  background: var(--danger-wash);
+  color: var(--ink-strong);
+}
+
+.audit-table td {
+  white-space: nowrap;
+}
+
+.audit-table .audit-resource {
+  max-width: 16ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.audit-table .audit-reason {
+  white-space: normal;
+  color: var(--ink-muted);
+}
+
+/* A denial is the event worth spotting: it gets the rule, not a colour fill. */
+.audit-table tr[data-decision="deny"] .audit-decision {
+  color: var(--danger);
+  font-weight: var(--weight-medium);
+}
+
+.audit-table tr[data-broken] td:first-child {
+  box-shadow: inset var(--border-marker) 0 0 var(--danger);
+  padding-left: var(--space-2);
+}
+
+.audit-exported {
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.audit-older {
+  align-self: flex-start;
+}
+
+.statusbar-audit[data-intact="false"] {
+  color: var(--danger);
+}
+
+/* ---- Approval prompt ---- */
+
+.approval {
+  width: min(520px, calc(100vw - 2 * var(--space-6)));
+  margin: 12vh auto auto;
+  padding: var(--space-5) var(--space-5) var(--space-4);
+  border: var(--border-hairline) solid var(--rule-strong);
+  border-top: var(--border-marker) solid var(--accent);
+  border-radius: var(--radius-none);
+  background: var(--surface-page);
+  color: var(--ink-body);
+}
+
+.approval[data-tier="critical"] {
+  border-top-color: var(--danger);
+}
+
+.approval::backdrop {
+  background: rgb(20 19 17 / 45%);
+}
+
+.approval > * + * {
+  margin-top: var(--space-3);
+}
+
+.approval-tier {
+  color: var(--accent);
+}
+
+.approval[data-tier="critical"] .approval-tier {
+  color: var(--danger);
+}
+
+.approval-title {
+  font-family: var(--font-display);
+  font-size: var(--text-title);
+  font-weight: var(--weight-strong);
+  line-height: var(--leading-tight);
+  color: var(--ink-strong);
+}
+
+.approval-summary {
+  font-size: var(--text-lead);
+  color: var(--ink-body);
+  overflow-wrap: anywhere;
+}
+
+.approval-facts {
+  padding-top: var(--space-3);
+  border-top: var(--border-hairline) solid var(--rule);
+}
+
+.approval-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding-top: var(--space-4);
+}

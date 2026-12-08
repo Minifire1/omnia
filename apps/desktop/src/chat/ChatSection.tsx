@@ -9,6 +9,7 @@ import {
   type OllamaStatus,
   type UiError,
 } from "../api/client";
+import { useApproval } from "../permissions/ApprovalProvider";
 import type { OllamaCheck } from "../shell/ollama";
 import { Composer } from "./Composer";
 import { ConversationHeader } from "./ConversationHeader";
@@ -34,6 +35,7 @@ interface LiveReply {
 const SEARCH_DELAY_MS = 150;
 
 export function ChatSection({ ollama, defaultModel, onModelUsed, focusOnMount }: Props) {
+  const withApproval = useApproval();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [query, setQuery] = useState("");
   /** null = a new, unsaved conversation. */
@@ -281,7 +283,12 @@ export function ChatSection({ ollama, defaultModel, onModelUsed, focusOnMount }:
   async function remove() {
     if (!selected) return;
     try {
-      await api.deleteConversation(selected.id);
+      // The core asks first unless a standing permission covers it.
+      const deleted = await withApproval(async () => {
+        await api.deleteConversation(selected.id);
+        return true;
+      });
+      if (deleted === null) return; // denied: nothing changed
       setConversations((prev) => prev.filter((c) => c.id !== selected.id));
       openConversation(null);
     } catch (e) {

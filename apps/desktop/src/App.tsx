@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 
-import { api, toUiError, type AppInfo, type Preferences, type UiError } from "./api/client";
+import { api, toUiError, type AppInfo, type AuditChain, type Preferences, type UiError } from "./api/client";
 import { ChatSection } from "./chat/ChatSection";
+import { ApprovalProvider } from "./permissions/ApprovalProvider";
 import { NotesSection } from "./sections/Placeholders";
 import { SettingsSection } from "./sections/SettingsSection";
 import { SECTIONS, type SectionId } from "./shell/sections";
@@ -44,6 +45,10 @@ export function App() {
     setBoot((current) => (current.state === "ready" ? { ...current, prefs: next } : current));
   }, []);
 
+  const setChain = useCallback((auditChain: AuditChain) => {
+    setBoot((current) => (current.state === "ready" ? { ...current, info: { ...current.info, auditChain } } : current));
+  }, []);
+
   const select = useCallback((id: SectionId, fromKeyboard: boolean) => {
     setSection(id);
     setFocusHeading(fromKeyboard);
@@ -67,40 +72,43 @@ export function App() {
   if (boot.state === "failed") return <StartupError error={boot.error} />;
 
   return (
-    <div className="shell">
-      <Sidebar
-        current={section}
-        onSelect={(id) => {
-          select(id, false);
-        }}
-      />
-      <main className="shell-main">
-        {boot.state === "loading" ? (
-          <p className="loading">Opening workspace…</p>
-        ) : section === "chat" ? (
-          <ChatSection
-            key="chat"
-            ollama={ollama}
-            defaultModel={boot.prefs.defaultModel}
-            onModelUsed={(model) => {
-              setPrefs({ ...boot.prefs, defaultModel: model });
-            }}
-            focusOnMount={focusHeading}
-          />
-        ) : section === "notes" ? (
-          <NotesSection key="notes" focusOnMount={focusHeading} />
-        ) : (
-          <SettingsSection
-            key="settings"
-            info={boot.info}
-            prefs={boot.prefs}
-            onPreferencesSaved={setPrefs}
-            ollama={ollama}
-            focusOnMount={focusHeading}
-          />
-        )}
-      </main>
-      <StatusBar info={boot.state === "ready" ? boot.info : undefined} ollama={ollama.status} />
-    </div>
+    <ApprovalProvider>
+      <div className="shell">
+        <Sidebar
+          current={section}
+          onSelect={(id) => {
+            select(id, false);
+          }}
+        />
+        <main className="shell-main">
+          {boot.state === "loading" ? (
+            <p className="loading">Opening workspace…</p>
+          ) : section === "chat" ? (
+            <ChatSection
+              key="chat"
+              ollama={ollama}
+              defaultModel={boot.prefs.defaultModel}
+              onModelUsed={(model) => {
+                setPrefs({ ...boot.prefs, defaultModel: model });
+              }}
+              focusOnMount={focusHeading}
+            />
+          ) : section === "notes" ? (
+            <NotesSection key="notes" focusOnMount={focusHeading} />
+          ) : (
+            <SettingsSection
+              key="settings"
+              info={boot.info}
+              prefs={boot.prefs}
+              onPreferencesSaved={setPrefs}
+              onChainChecked={setChain}
+              ollama={ollama}
+              focusOnMount={focusHeading}
+            />
+          )}
+        </main>
+        <StatusBar info={boot.state === "ready" ? boot.info : undefined} ollama={ollama.status} />
+      </div>
+    </ApprovalProvider>
   );
 }

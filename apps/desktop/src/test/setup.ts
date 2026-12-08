@@ -14,6 +14,15 @@ window.matchMedia = (query: string) =>
     dispatchEvent: () => false,
   }) as unknown as MediaQueryList;
 
+// jsdom has no modal dialogs; enough of <dialog> for the approval prompt.
+// (Escape is sent as a "cancel" event in tests, as the browser would.)
+HTMLDialogElement.prototype.showModal = function showModal(this: HTMLDialogElement) {
+  this.setAttribute("open", "");
+};
+HTMLDialogElement.prototype.close = function close(this: HTMLDialogElement) {
+  this.removeAttribute("open");
+};
+
 afterEach(() => {
   cleanup();
   clearMocks();

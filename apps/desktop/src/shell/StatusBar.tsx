@@ -18,6 +18,10 @@ export function StatusBar({ info, ollama }: Props) {
             {ollamaLabel(ollama)}
           </span>
           <span className="statusbar-sep" aria-hidden="true" />
+          <span className="statusbar-audit" data-intact={info.auditChain.intact}>
+            {info.auditChain.intact ? "audit ok" : "audit chain broken"}
+          </span>
+          <span className="statusbar-sep" aria-hidden="true" />
           <span>local only</span>
         </>
       ) : (
