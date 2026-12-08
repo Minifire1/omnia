@@ -18,10 +18,13 @@ interface Props {
 
 export function SettingsSection({ info, theme, onThemeSaved, focusOnMount }: Props) {
   const [error, setError] = useState<UiError | null>(null);
-  const [saving, setSaving] = useState(false);
+  // The choice being saved, shown as selected right away; cleared once the
+  // core answers, so a failed save falls back to the stored theme.
+  const [pending, setPending] = useState<ThemePreference | null>(null);
+  const shown = pending ?? theme;
 
   async function choose(next: ThemePreference) {
-    setSaving(true);
+    setPending(next);
     setError(null);
     try {
       const saved = await api.setTheme(next);
@@ -29,7 +32,7 @@ export function SettingsSection({ info, theme, onThemeSaved, focusOnMount }: Pro
     } catch (e) {
       setError(toUiError(e));
     } finally {
-      setSaving(false);
+      setPending(null);
     }
   }
 
@@ -37,7 +40,7 @@ export function SettingsSection({ info, theme, onThemeSaved, focusOnMount }: Pro
     <SectionFrame label="Settings" title="Settings" focusOnMount={focusOnMount}>
       <div className="group">
         <h2 className="group-title">Appearance</h2>
-        <fieldset className="segmented" disabled={saving}>
+        <fieldset className="segmented" disabled={pending !== null}>
           <legend>Theme</legend>
           {THEMES.map((option) => (
             <label key={option.value} className="segment">
@@ -45,7 +48,7 @@ export function SettingsSection({ info, theme, onThemeSaved, focusOnMount }: Pro
                 type="radio"
                 name="theme"
                 value={option.value}
-                checked={theme === option.value}
+                checked={shown === option.value}
                 onChange={() => void choose(option.value)}
               />
               <span>{option.label}</span>

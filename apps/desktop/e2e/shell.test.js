@@ -48,10 +48,10 @@ describe("M0 shell", () => {
         await page.getByRole("heading", { level: 1, name: heading }).waitFor();
       }
 
-      // Keyboard: Tab walks the sections in order; Ctrl+digit jumps and focuses the heading.
-      await page.evaluate(() => {
-        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-      });
+      // Keyboard: from a fresh page, Tab walks the sections in order;
+      // Ctrl+digit jumps and focuses the heading.
+      await page.reload();
+      await page.getByRole("heading", { level: 1, name: "No conversations yet" }).waitFor();
       const order = [];
       for (let i = 0; i < 3; i++) {
         await page.keyboard.press("Tab");
