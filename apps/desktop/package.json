@@ -1,7 +1,7 @@
 {
   "name": "@omnia/desktop",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,13 +10,15 @@
     "lint": "eslint . --max-warnings 0",
     "test": "vitest run",
     "check": "pnpm typecheck && pnpm lint && pnpm test",
-    "e2e": "node --test --test-concurrency=1 e2e/shell.test.js",
+    "e2e": "node --test --test-concurrency=1 e2e/shell.test.js e2e/chat.test.js",
     "tauri": "tauri"
   },
   "dependencies": {
     "@tauri-apps/api": "2.13.0",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "react-markdown": "10.1.0",
+    "remark-gfm": "4.0.1"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

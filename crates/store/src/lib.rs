@@ -4,6 +4,7 @@
 //! mutex, which makes this crate the single writer the architecture requires.
 //! The schema version lives in SQLite's `user_version` pragma.
 
+mod conversations;
 mod migrations;
 mod settings;
 
@@ -12,6 +13,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::{Connection, OpenFlags};
 
+pub use conversations::{ConversationRow, MessageOutcome, MessageRole, MessageRow, MessageStatus};
 pub use migrations::LATEST_SCHEMA_VERSION;
 
 #[derive(Debug, thiserror::Error)]

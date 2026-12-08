@@ -53,10 +53,25 @@ fn the_main_window_can_use_the_command_api() {
     let main = window(&app, "main");
 
     let info = invoke(&main, APP_ORIGIN, "app_info", json!({})).expect("app_info is allowed");
-    assert_eq!(info["schemaVersion"], 1);
+    assert_eq!(info["schemaVersion"], 2);
 
     let prefs = invoke(&main, APP_ORIGIN, "set_theme", json!({ "theme": "dark" })).expect("set_theme is allowed");
     assert_eq!(prefs["theme"], "dark");
+
+    let list = invoke(&main, APP_ORIGIN, "conversations", json!({ "query": "" })).expect("conversations is allowed");
+    assert_eq!(list, json!([]));
+    let stopped =
+        invoke(&main, APP_ORIGIN, "stop_reply", json!({ "conversationId": "none" })).expect("stop is allowed");
+    assert_eq!(stopped, false);
+}
+
+#[test]
+fn the_ollama_address_cannot_be_pointed_off_this_pc() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = app(&tmp);
+    let main = window(&app, "main");
+    let refused = invoke(&main, APP_ORIGIN, "set_ollama_url", json!({ "url": "http://203.0.113.9:11434" }));
+    assert_eq!(refused.unwrap_err()["code"], "not_local");
 }
 
 #[test]

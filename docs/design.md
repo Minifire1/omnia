@@ -88,10 +88,38 @@ rendered screens with a tool.
   `role="alert"`.
 - **Status bar:** mono facts only (version, schema, "local only"), never marketing.
 
+## Patterns in M1 (chat)
+
+- **Conversation list:** a second frame-coloured column beside the sidebar. Search field, then
+  "New conversation", then titles with a mono date (time today, weekday this week, date before).
+  The open conversation gets the same 2px accent bar as the current section; a small accent square
+  marks a conversation whose reply is still being written.
+- **Transcript as a ledger, not bubbles:** each turn is one row with a mono gutter naming who spoke
+  ("YOU" or the model, e.g. "QWEN3:8B") and the text at reading width, rows separated by
+  hairlines. Replies use the 16px reading size and render Markdown; code blocks sit on the frame
+  surface with a 2px rule on the left.
+- **Machine facts under a reply,** in mono: token count and speed, or "stopped". They come from
+  Ollama and are never decorative.
+- **Reasoning** from thinking models (qwen3) is a collapsed disclosure, "REASONING · 182 words",
+  kept apart from the answer and never sent back to the model.
+- **Streaming caret:** a static accent block after the last character while a reply is written.
+  No blinking, in line with the motion rule.
+- **Failed reply:** the error pattern inside the turn, with the explanation from the core, the
+  exact command when one helps (`ollama pull <model>`) and Retry.
+- **Ollama notice:** when Ollama is missing or has no models, an accent-ruled block above the
+  transcript says what is wrong and what to do, with "Check again". Sending is disabled with the
+  reason shown where the keyboard hint normally sits.
+- **Composer:** a plain bordered text area that grows with its content up to 40% of the window;
+  the primary button is the only filled control on screen and turns into Stop while a reply runs.
+- **Status bar** adds the Ollama state: "ollama 0.13.0 · 3 models", or "ollama: not running" in the
+  danger colour.
+
 ## Keyboard
 
 - `Ctrl+1` Chat, `Ctrl+2` Notes, `Ctrl+3` Settings. Jumping by shortcut moves focus to the section
   heading so screen readers announce it.
+- Chat: `Ctrl+N` new conversation, `Enter` send, `Shift+Enter` new line, `Esc` in the message box
+  stops the reply, `Esc` while renaming cancels.
 - Tab order follows reading order: sidebar sections top to bottom, then the page.
 
 ## Open questions for the owner

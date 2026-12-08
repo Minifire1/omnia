@@ -1,4 +1,5 @@
-use omnia_kernel::DataDirError;
+use omnia_chat::ChatError;
+use omnia_kernel::{DataDirError, EgressError};
 use omnia_store::StoreError;
 use serde::Serialize;
 use ts_rs::TS;
@@ -15,6 +16,14 @@ pub enum ErrorCode {
     DataFolder,
     /// Any other database failure.
     Storage,
+    /// The conversation (or other record) does not exist.
+    NotFound,
+    /// The request was refused because of what it contained; the message says why.
+    InvalidInput,
+    /// A reply is already being written in this conversation.
+    Busy,
+    /// An address that is not on this PC.
+    NotLocal,
 }
 
 /// The only error shape that crosses into the UI.
@@ -51,5 +60,32 @@ impl From<DataDirError> for ApiError {
     fn from(err: DataDirError) -> Self {
         tracing::error!(error = %err, "data folder error");
         Self::new(ErrorCode::DataFolder, err.to_string())
+    }
+}
+
+impl From<ChatError> for ApiError {
+    fn from(err: ChatError) -> Self {
+        let message = err.to_string();
+        let code = match err {
+            ChatError::Store(inner) => return inner.into(),
+            ChatError::NotFound => ErrorCode::NotFound,
+            ChatError::Busy => ErrorCode::Busy,
+            ChatError::EmptyMessage
+            | ChatError::MessageTooLong { .. }
+            | ChatError::NoModel
+            | ChatError::InvalidTitle
+            | ChatError::NothingToRetry => ErrorCode::InvalidInput,
+        };
+        Self::new(code, message)
+    }
+}
+
+impl From<EgressError> for ApiError {
+    fn from(err: EgressError) -> Self {
+        let code = match err {
+            EgressError::NotLocal(_) => ErrorCode::NotLocal,
+            EgressError::InvalidUrl(_) => ErrorCode::InvalidInput,
+        };
+        Self::new(code, err.to_string())
     }
 }

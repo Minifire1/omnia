@@ -37,7 +37,21 @@ impl Core {
 
 /// Registers the command handlers. Shared by the real app and the tests.
 pub fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
-    builder.invoke_handler(tauri::generate_handler![commands::app_info, commands::preferences, commands::set_theme])
+    builder.invoke_handler(tauri::generate_handler![
+        commands::app_info,
+        commands::preferences,
+        commands::set_theme,
+        commands::set_ollama_url,
+        commands::ollama_status,
+        commands::conversations,
+        commands::messages,
+        commands::send_message,
+        commands::retry_reply,
+        commands::stop_reply,
+        commands::rename_conversation,
+        commands::set_conversation_model,
+        commands::delete_conversation,
+    ])
 }
 
 pub fn run() {

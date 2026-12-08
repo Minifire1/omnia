@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/kernel", "crates/store", "crates/api", "apps/desktop/src-tauri"]
+members = ["crates/kernel", "crates/store", "crates/ai", "crates/chat", "crates/api", "apps/desktop/src-tauri"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.92"
 publish = false
@@ -11,9 +11,19 @@ publish = false
 [workspace.dependencies]
 omnia-kernel = { path = "crates/kernel" }
 omnia-store = { path = "crates/store" }
+omnia-ai = { path = "crates/ai" }
+omnia-chat = { path = "crates/chat" }
 omnia-api = { path = "crates/api" }
 
 dirs = "7"
+# Streaming HTTP to the local model server. Plain HTTP only in M1 (no TLS
+# backend): every request goes to localhost. M3 adds TLS for the cloud provider.
+reqwest = { version = "0.13", default-features = false }
+# Async runtime Tauri already uses; needed for timeouts and cancelling a reply.
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+url = "2"
+# Time-ordered unique ids, so records keep stable ids when sync arrives.
+uuid = { version = "1", features = ["v7"] }
 regex = "1"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

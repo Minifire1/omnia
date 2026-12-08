@@ -1,0 +1,26 @@
+[package]
+name = "omnia-ai"
+description = "Engine layer: model providers. M1 has one, the local Ollama server."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# A scriptable fake Ollama server for tests in this and dependent crates.
+test-support = ["tokio/net", "tokio/io-util", "tokio/rt"]
+
+[dependencies]
+omnia-kernel.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+omnia-ai = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
 
-import { api, toUiError, type AppInfo, type ThemePreference, type UiError } from "./api/client";
-import { ChatSection, NotesSection } from "./sections/Placeholders";
+import { api, toUiError, type AppInfo, type Preferences, type UiError } from "./api/client";
+import { ChatSection } from "./chat/ChatSection";
+import { NotesSection } from "./sections/Placeholders";
 import { SettingsSection } from "./sections/SettingsSection";
 import { SECTIONS, type SectionId } from "./shell/sections";
 import { Sidebar } from "./shell/Sidebar";
 import { StartupError } from "./shell/StartupError";
 import { StatusBar } from "./shell/StatusBar";
+import { useOllamaStatus } from "./shell/ollama";
 import { useAppliedTheme } from "./shell/theme";
 
 type Boot =
   | { state: "loading" }
-  | { state: "ready"; info: AppInfo; theme: ThemePreference }
+  | { state: "ready"; info: AppInfo; prefs: Preferences }
   | { state: "failed"; error: UiError };
 
 export function App() {
@@ -24,7 +26,7 @@ export function App() {
     let cancelled = false;
     Promise.all([api.appInfo(), api.preferences()])
       .then(([info, prefs]) => {
-        if (!cancelled) setBoot({ state: "ready", info, theme: prefs.theme });
+        if (!cancelled) setBoot({ state: "ready", info, prefs });
       })
       .catch((e: unknown) => {
         if (!cancelled) setBoot({ state: "failed", error: toUiError(e) });
@@ -34,7 +36,13 @@ export function App() {
     };
   }, []);
 
-  useAppliedTheme(boot.state === "ready" ? boot.theme : undefined);
+  const prefs = boot.state === "ready" ? boot.prefs : undefined;
+  useAppliedTheme(prefs?.theme);
+  const ollama = useOllamaStatus(boot.state === "ready", prefs?.ollamaUrl);
+
+  const setPrefs = useCallback((next: Preferences) => {
+    setBoot((current) => (current.state === "ready" ? { ...current, prefs: next } : current));
+  }, []);
 
   const select = useCallback((id: SectionId, fromKeyboard: boolean) => {
     setSection(id);
@@ -70,22 +78,29 @@ export function App() {
         {boot.state === "loading" ? (
           <p className="loading">Opening workspace…</p>
         ) : section === "chat" ? (
-          <ChatSection key="chat" focusOnMount={focusHeading} />
+          <ChatSection
+            key="chat"
+            ollama={ollama}
+            defaultModel={boot.prefs.defaultModel}
+            onModelUsed={(model) => {
+              setPrefs({ ...boot.prefs, defaultModel: model });
+            }}
+            focusOnMount={focusHeading}
+          />
         ) : section === "notes" ? (
           <NotesSection key="notes" focusOnMount={focusHeading} />
         ) : (
           <SettingsSection
             key="settings"
             info={boot.info}
-            theme={boot.theme}
-            onThemeSaved={(theme) => {
-              setBoot({ ...boot, theme });
-            }}
+            prefs={boot.prefs}
+            onPreferencesSaved={setPrefs}
+            ollama={ollama}
             focusOnMount={focusHeading}
           />
         )}
       </main>
-      <StatusBar info={boot.state === "ready" ? boot.info : undefined} />
+      <StatusBar info={boot.state === "ready" ? boot.info : undefined} ollama={ollama.status} />
     </div>
   );
 }
