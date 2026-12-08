@@ -155,7 +155,7 @@ async fn failures_are_saved_in_the_transcript_and_can_be_retried() {
     let failed = f.chat.send(&f.ollama(), None, "mistral:7b", "Hello", &mut sink).await.unwrap();
     assert_eq!(failed.status, MessageStatus::Failed);
     assert_eq!(failed.error_code.as_deref(), Some("model_not_found"));
-    assert!(failed.error_message.as_deref().unwrap().contains("ollama pull mistral:7b"));
+    assert!(failed.error_message.as_deref().unwrap().contains("is not installed"));
 
     let id = failed.conversation_id.clone();
     let retried = f.chat.retry(&f.ollama(), &id, &mut sink).await.unwrap();

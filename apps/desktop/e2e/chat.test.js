@@ -169,7 +169,7 @@ describe("M1 local chat", () => {
       await page.getByRole("combobox").selectOption("qwen3:8b");
       await send(page, "Hello?");
       await messages(page).getByText(/is not installed in Ollama/).waitFor();
-      await messages(page).getByText("ollama pull qwen3:8b").waitFor();
+      await messages(page).getByText("ollama pull qwen3:8b", { exact: true }).waitFor();
       await messages(page).getByRole("button", { name: "Retry" }).click();
       await messages(page).getByText("Hello from the mock.").waitFor();
       assert.equal(await messages(page).getByText(/is not installed/).count(), 0);

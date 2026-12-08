@@ -78,7 +78,7 @@ async fn missing_model_names_the_pull_command() {
     mock.script(ChatScript::ModelMissing);
     let err = collect(&client(&mock), "mistral:7b").await.unwrap_err();
     assert_eq!(err, AiError::ModelNotFound { model: "mistral:7b".into() });
-    assert!(err.to_string().contains("ollama pull mistral:7b"), "{err}");
+    assert!(err.to_string().contains("ollama pull command"), "{err}");
 }
 
 #[tokio::test]

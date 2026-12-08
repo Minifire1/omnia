@@ -13,7 +13,7 @@ pub enum AiError {
     Unreachable { address: String },
 
     #[error(
-        "The model \"{model}\" is not installed in Ollama. Install it with `ollama pull {model}`, or pick another model."
+        "The model \"{model}\" is not installed in Ollama. Install it from a terminal with the ollama pull command, or pick another model."
     )]
     ModelNotFound { model: String },
 
