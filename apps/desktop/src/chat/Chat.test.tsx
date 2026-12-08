@@ -1,0 +1,252 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+
+import { App } from "../App";
+import { fakeCore, message, readyStatus, UNREACHABLE } from "../test/fakeCore";
+
+async function openApp() {
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByRole("heading", { level: 1, name: "New conversation" });
+  return user;
+}
+
+function transcript() {
+  return within(screen.getByRole("list", { name: "Messages" }));
+}
+
+describe("chat", () => {
+  it("sends a first message, streams the reply and lists the new conversation", async () => {
+    const core = fakeCore();
+    core.script({ kind: "reply", thinking: ["Simple ", "question."], content: ["**Four**", ", of course."] });
+    const user = await openApp();
+
+    const box = screen.getByRole("textbox", { name: "Message" });
+    await waitFor(() => {
+      expect(screen.getByRole("combobox")).toHaveValue("qwen3:8b");
+    });
+    await user.type(box, "What is 2+2?{Enter}");
+
+    await screen.findByRole("heading", { level: 1, name: "What is 2+2?" });
+    expect(transcript().getByText("What is 2+2?")).toBeInTheDocument();
+    expect(await transcript().findByText("Four")).toBeInTheDocument();
+    expect(await transcript().findByText("42 tokens · 42.0 tok/s")).toBeInTheDocument();
+    // Reasoning is kept apart and collapsed.
+    expect(transcript().getByText(/Reasoning/)).toHaveTextContent("Reasoning · 2 words");
+    expect(screen.getByText("Simple question.")).not.toBeVisible();
+
+    const list = within(screen.getByRole("list", { name: "Conversations" }));
+    expect(list.getByRole("button", { name: /What is 2\+2\?/ })).toHaveAttribute("aria-current", "true");
+    expect(box).toHaveValue("");
+    expect(core.calls.find((c) => c.cmd === "send_message")?.args).toMatchObject({
+      conversationId: null,
+      model: "qwen3:8b",
+      text: "What is 2+2?",
+    });
+  });
+
+  it("follows up in the same conversation with the chosen model", async () => {
+    const core = fakeCore({ defaultModel: "llama3.2:3b" });
+    const user = await openApp();
+    await waitFor(() => {
+      expect(screen.getByRole("combobox")).toHaveValue("llama3.2:3b");
+    });
+
+    await user.type(screen.getByRole("textbox", { name: "Message" }), "First{Enter}");
+    await screen.findByRole("heading", { level: 1, name: "First" });
+    await user.selectOptions(screen.getByRole("combobox"), "qwen3:8b");
+    await user.type(screen.getByRole("textbox", { name: "Message" }), "Second{Enter}");
+    await waitFor(() => {
+      expect(transcript().getAllByText("Hello from the fake core.")).toHaveLength(2);
+    });
+
+    const sends = core.calls.filter((c) => c.cmd === "send_message").map((c) => c.args);
+    expect(sends[0]).toMatchObject({ conversationId: null, model: "llama3.2:3b" });
+    expect(sends[1]).toMatchObject({ conversationId: core.conversationIds()[0], model: "qwen3:8b" });
+    expect(core.calls.some((c) => c.cmd === "set_conversation_model")).toBe(true);
+  });
+
+  it("explains when Ollama is not running and recovers after Check again", async () => {
+    const core = fakeCore({ status: UNREACHABLE });
+    const user = await openApp();
+
+    expect(await screen.findByText("Ollama is not running")).toBeInTheDocument();
+    expect(screen.getByText(/Start Ollama/)).toBeInTheDocument();
+    expect(screen.getByText("Ollama is not available")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+    expect(screen.getByText("ollama: not running")).toBeInTheDocument();
+
+    core.setStatus(readyStatus());
+    await user.click(screen.getByRole("button", { name: "Check again" }));
+    await waitFor(() => {
+      expect(screen.queryByText("Ollama is not running")).not.toBeInTheDocument();
+    });
+    expect(screen.getByText("ollama 0.13.0 · 2 models")).toBeInTheDocument();
+  });
+
+  it("tells the user how to install a model when none is installed", async () => {
+    fakeCore({ status: readyStatus([]) });
+    await openApp();
+    expect(await screen.findByText("Ollama is running, but no models are installed")).toBeInTheDocument();
+    expect(screen.getByText("ollama pull qwen3:8b")).toBeInTheDocument();
+    expect(screen.getByText("No models installed in Ollama")).toBeInTheDocument();
+  });
+
+  it("stops a reply, keeping the text so far", async () => {
+    const core = fakeCore();
+    core.script({ kind: "hold", content: ["Counting: one, two"] });
+    const user = await openApp();
+    await waitFor(() => {
+      expect(screen.getByRole("combobox")).toHaveValue("qwen3:8b");
+    });
+    await user.type(screen.getByRole("textbox", { name: "Message" }), "Count to ten{Enter}");
+
+    expect(await transcript().findByText("Counting: one, two")).toBeInTheDocument();
+    expect(screen.getByRole("combobox")).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Stop" }));
+
+    expect(await transcript().findByText("stopped")).toBeInTheDocument();
+    expect(transcript().getByText("Counting: one, two")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
+  });
+
+  it("Escape in the message box stops the reply", async () => {
+    const core = fakeCore();
+    core.script({ kind: "hold", content: ["Long answer"] });
+    const user = await openApp();
+    await waitFor(() => {
+      expect(screen.getByRole("combobox")).toHaveValue("qwen3:8b");
+    });
+    await user.type(screen.getByRole("textbox", { name: "Message" }), "Go{Enter}");
+    await transcript().findByText("Long answer");
+    await user.keyboard("{Escape}");
+    expect(await transcript().findByText("stopped")).toBeInTheDocument();
+  });
+
+  it("shows why a reply failed and replaces it on retry", async () => {
+    const core = fakeCore();
+    core.script({
+      kind: "fail",
+      code: "model_not_found",
+      message: 'The model "qwen3:8b" is not installed in Ollama.',
+    });
+    const user = await openApp();
+    await waitFor(() => {
+      expect(screen.getByRole("combobox")).toHaveValue("qwen3:8b");
+    });
+    await user.type(screen.getByRole("textbox", { name: "Message" }), "Hello{Enter}");
+
+    expect(await transcript().findByText(/is not installed in Ollama/)).toBeInTheDocument();
+    expect(transcript().getByText("ollama pull qwen3:8b")).toBeInTheDocument();
+    await user.click(transcript().getByRole("button", { name: "Retry" }));
+
+    expect(await transcript().findByText("Hello from the fake core.")).toBeInTheDocument();
+    expect(transcript().queryByText(/is not installed/)).not.toBeInTheDocument();
+    expect(transcript().getAllByRole("listitem")).toHaveLength(2);
+  });
+
+  it("opens saved conversations, searches titles, renames and deletes", async () => {
+    const at = (min: number) => new Date(Date.UTC(2026, 11, 8, 10, min)).toISOString();
+    fakeCore({
+      conversations: [
+        {
+          conversation: { id: "c1", title: "Trip to Lisbon", model: "qwen3:8b", createdAt: at(0), updatedAt: at(5) },
+          messages: [
+            message({ conversationId: "c1", role: "user", content: "Plan three days" }),
+            message({ conversationId: "c1", role: "assistant", content: "Day one: Alfama." }),
+          ],
+        },
+        {
+          conversation: { id: "c2", title: "Rust lifetimes", model: "qwen3:8b", createdAt: at(1), updatedAt: at(9) },
+          messages: [],
+        },
+      ],
+    });
+    const user = await openApp();
+    await screen.findByRole("list", { name: "Conversations" });
+    const list = () => within(screen.getByRole("list", { name: "Conversations" }));
+    expect(list().getAllByRole("button").map((b) => b.textContent)).toEqual([
+      expect.stringContaining("Rust lifetimes"),
+      expect.stringContaining("Trip to Lisbon"),
+    ]);
+
+    await user.type(screen.getByRole("searchbox", { name: "Search conversation titles" }), "lisb");
+    await waitFor(() => {
+      expect(list().getAllByRole("button")).toHaveLength(1);
+    });
+    await user.click(list().getByRole("button", { name: /Trip to Lisbon/ }));
+    expect(await transcript().findByText("Day one: Alfama.")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Rename" }));
+    const title = screen.getByRole("textbox", { name: "Conversation title" });
+    await user.clear(title);
+    await user.type(title, "Lisbon in May{Enter}");
+    expect(await screen.findByRole("heading", { level: 1, name: "Lisbon in May" })).toBeInTheDocument();
+    expect(list().getByRole("button", { name: /Lisbon in May/ })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Delete…" }));
+    expect(screen.getByText("Delete this conversation and its messages?")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "New conversation" })).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Conversations" })).not.toBeInTheDocument();
+    expect(screen.getByText("No titles contain “lisb”.")).toBeInTheDocument();
+  });
+
+  it("renders Markdown without live links or remote images", async () => {
+    const core = fakeCore();
+    core.script({
+      kind: "reply",
+      content: ["See [the docs](https://example.com/docs) ![chart](https://example.com/x.png) <b>raw</b>"],
+    });
+    const user = await openApp();
+    await waitFor(() => {
+      expect(screen.getByRole("combobox")).toHaveValue("qwen3:8b");
+    });
+    await user.type(screen.getByRole("textbox", { name: "Message" }), "Links?{Enter}");
+
+    expect(await transcript().findByText("the docs")).toBeInTheDocument();
+    expect(transcript().getByText("(https://example.com/docs)")).toBeInTheDocument();
+    expect(transcript().getByText("[image: chart]")).toBeInTheDocument();
+    const replyNode = transcript().getAllByRole("listitem")[1];
+    expect(replyNode?.querySelector("a, img, b")).toBeNull();
+    expect(replyNode).toBeDefined();
+  });
+
+  it("Ctrl+N starts a new conversation", async () => {
+    fakeCore();
+    const user = await openApp();
+    await waitFor(() => {
+      expect(screen.getByRole("combobox")).toHaveValue("qwen3:8b");
+    });
+    await user.type(screen.getByRole("textbox", { name: "Message" }), "Hi{Enter}");
+    await screen.findByRole("heading", { level: 1, name: "Hi" });
+    await user.keyboard("{Control>}n{/Control}");
+    expect(await screen.findByRole("heading", { level: 1, name: "New conversation" })).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Messages" })).not.toBeInTheDocument();
+  });
+});
+
+describe("settings: local models", () => {
+  it("lists installed models and refuses an address off this PC", async () => {
+    fakeCore();
+    const user = await openApp();
+    await user.click(screen.getByRole("button", { name: /Settings/ }));
+
+    const table = await screen.findByRole("table", { name: "Installed models" });
+    expect(within(table).getByText("llama3.2:3b")).toBeInTheDocument();
+    expect(within(table).getAllByText("5.2 GB")).toHaveLength(2);
+
+    const field = screen.getByRole("textbox", { name: "Ollama address" });
+    await user.clear(field);
+    await user.type(field, "http://192.168.1.20:11434");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The address was not saved");
+
+    await user.clear(field);
+    await user.type(field, "localhost:11500{Enter}");
+    await waitFor(() => {
+      expect(field).toHaveValue("http://localhost:11500");
+    });
+  });
+});

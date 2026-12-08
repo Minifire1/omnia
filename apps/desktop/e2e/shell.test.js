@@ -46,12 +46,12 @@ describe("M0 shell", () => {
       console.log(`first-run startup to visible shell: ${Math.round(app.startupMs)} ms`);
 
       const { page } = app;
-      await page.getByRole("heading", { level: 1, name: "No conversations yet" }).waitFor();
+      await page.getByRole("heading", { level: 1, name: "New conversation" }).waitFor();
 
       for (const [button, heading] of [
         ["Notes", "No notes yet"],
         ["Settings", "Settings"],
-        ["Chat", "No conversations yet"],
+        ["Chat", "New conversation"],
       ]) {
         await page.getByRole("button", { name: new RegExp(button) }).click();
         await page.getByRole("heading", { level: 1, name: heading }).waitFor();
@@ -60,7 +60,7 @@ describe("M0 shell", () => {
       // Keyboard: from a fresh page, Tab walks the sections in order;
       // Ctrl+digit jumps and focuses the heading.
       await page.reload();
-      await page.getByRole("heading", { level: 1, name: "No conversations yet" }).waitFor();
+      await page.getByRole("heading", { level: 1, name: "New conversation" }).waitFor();
       const order = [];
       for (let i = 0; i < 3; i++) {
         await page.keyboard.press("Tab");

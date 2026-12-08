@@ -2202,7 +2202,7 @@ dependencies = [
 
 [[package]]
 name = "omnia-ai"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "omnia-ai",
  "omnia-kernel",
@@ -2216,7 +2216,7 @@ dependencies = [
 
 [[package]]
 name = "omnia-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "omnia-ai",
  "omnia-chat",
@@ -2233,7 +2233,7 @@ dependencies = [
 
 [[package]]
 name = "omnia-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "omnia-api",
  "omnia-kernel",
@@ -2247,7 +2247,7 @@ dependencies = [
 
 [[package]]
 name = "omnia-chat"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "omnia-ai",
  "omnia-kernel",
@@ -2260,7 +2260,7 @@ dependencies = [
 
 [[package]]
 name = "omnia-kernel"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dirs",
  "regex",
@@ -2275,7 +2275,7 @@ dependencies = [
 
 [[package]]
 name = "omnia-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rusqlite",
  "tempfile",

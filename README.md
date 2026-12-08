@@ -4,10 +4,10 @@
 
 OMNIA brings an AI assistant, a personal knowledge base and everyday working tools into one desktop app. It runs on your PC, works offline with local models, and never sends your data to a cloud provider without asking you first and showing exactly what will be sent.
 
-> **Status: early development, not usable as a workspace yet.**
-> Milestone M0 (Foundations) is done: the app installs, opens, remembers your theme and stores its
-> data locally, but there is no chat and there are no notes yet. Chat with local models arrives in
-> M1 and notes in M4. See the [roadmap](#roadmap).
+> **Status: early development (v0.2, milestone M1).**
+> You can chat with the models installed in your local [Ollama](https://ollama.com), fully offline,
+> with conversations saved on your PC. There are no notes, cloud models or permissions screen yet:
+> those arrive in M2 to M4. See the [roadmap](#roadmap).
 
 ---
 
@@ -165,11 +165,17 @@ The provisional design system is in
 
 Builds are published as pre-releases on the [Releases page](https://github.com/Minifire1/omnia/releases).
 
-**What you will see.** M0 is only the foundation. You get the OMNIA window with its sidebar,
-placeholder Chat and Notes sections that say which milestone brings them, and a Settings section
-where you can switch between system, light and dark themes and see where OMNIA keeps its data. The
-theme you pick is saved and comes back on the next launch. Nothing in this build connects to the
-internet.
+**What you will see.** OMNIA 0.2 (milestone M1) is a local chat app. It finds
+[Ollama](https://ollama.com) on your PC, lists the models you have installed, and lets you chat
+with any of them: replies stream in, you can stop them, and conversations are saved so you can
+search, rename and delete them later. Reasoning from thinking models such as `qwen3` is kept
+apart in a collapsed section. Every failure (Ollama not running, a model not installed, a reply
+cut off) is explained in the conversation with what to do next. OMNIA only connects to services on
+your own PC; nothing you write leaves it. Notes are still a placeholder.
+
+**Before you start,** install [Ollama](https://ollama.com/download) and at least one model, for
+example `ollama pull qwen3:8b` in a terminal. If Ollama listens somewhere other than
+`127.0.0.1:11434`, set the address in OMNIA's Settings (only addresses on this PC are accepted).
 
 **Install it** (Windows 10/11 x64):
 
