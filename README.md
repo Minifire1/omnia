@@ -146,7 +146,6 @@ The code map, the crate names and the rules above as they apply to the code are 
 
 ### Still open
 
-- Project licence.
 - Visual design direction: [docs/design.md](docs/design.md) holds a provisional proposal that
   has not been reviewed yet.
 
@@ -197,4 +196,4 @@ detailed logs.
 
 ## Licence
 
-TBD. OMNIA is intended to be free to use, with no paid licences and no mandatory account.
+OMNIA is free software, released under the [GNU General Public License v3.0](LICENSE). It is free to use, with no paid licences and no mandatory account.
