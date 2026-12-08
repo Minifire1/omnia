@@ -1,0 +1,73 @@
+//! The storage layer: the only crate that opens the OMNIA database.
+//!
+//! SQLite is the single source of truth. One connection is shared behind a
+//! mutex, which makes this crate the single writer the architecture requires.
+//! The schema version lives in SQLite's `user_version` pragma.
+
+mod migrations;
+mod settings;
+
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+
+use rusqlite::{Connection, OpenFlags};
+
+pub use migrations::LATEST_SCHEMA_VERSION;
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    /// The database was written by a newer OMNIA. It is left untouched.
+    #[error("the database uses schema version {found}, but this version of OMNIA only understands up to {supported}")]
+    SchemaTooNew { found: u32, supported: u32 },
+    #[error("migration {version} ({name}) failed: {source}")]
+    Migration { version: u32, name: &'static str, source: rusqlite::Error },
+    #[error(transparent)]
+    Sqlite(#[from] rusqlite::Error),
+}
+
+pub type Result<T> = std::result::Result<T, StoreError>;
+
+pub struct Store {
+    conn: Mutex<Connection>,
+}
+
+impl Store {
+    /// Opens (or creates) the database file and brings its schema up to date.
+    ///
+    /// If the file was written by a newer version of OMNIA, this returns
+    /// [`StoreError::SchemaTooNew`] before writing anything to it.
+    pub fn open(path: &Path) -> Result<Self> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(path, flags)?;
+        // Check the version first: nothing below may run on a newer schema,
+        // and switching the journal mode already changes the file.
+        migrations::check_not_newer(&conn)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        Self::prepare(conn)
+    }
+
+    /// A private in-memory database, for tests of crates built on the store.
+    pub fn open_in_memory() -> Result<Self> {
+        Self::prepare(Connection::open_in_memory()?)
+    }
+
+    fn prepare(mut conn: Connection) -> Result<Self> {
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let applied = migrations::migrate(&mut conn)?;
+        if applied > 0 {
+            tracing::info!(applied, version = LATEST_SCHEMA_VERSION, "database migrated");
+        }
+        Ok(Self { conn: Mutex::new(conn) })
+    }
+
+    pub fn schema_version(&self) -> Result<u32> {
+        migrations::schema_version(&self.conn())
+    }
+
+    fn conn(&self) -> MutexGuard<'_, Connection> {
+        // A panic while holding the lock cannot leave SQLite inconsistent
+        // (every write is a transaction), so a poisoned lock is still usable.
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}

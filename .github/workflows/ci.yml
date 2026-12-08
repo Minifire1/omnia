@@ -1,0 +1,135 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  windows:
+    name: Windows build, tests and installer
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install JavaScript dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Frontend typecheck
+        run: pnpm --filter @omnia/desktop typecheck
+      - name: Frontend lint
+        run: pnpm --filter @omnia/desktop lint
+      - name: Frontend unit tests
+        run: pnpm --filter @omnia/desktop test
+      - name: Frontend build
+        # The Tauri crate embeds dist/ at compile time, so it must exist before cargo runs.
+        run: pnpm --filter @omnia/desktop exec vite build
+
+      - name: Rust format
+        run: cargo fmt --all --check
+      - name: Rust lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Rust tests
+        run: cargo test --workspace --locked
+      - name: TypeScript bindings are up to date
+        shell: bash
+        run: |
+          if ! git diff --exit-code -- apps/desktop/src/api/bindings; then
+            echo "::error::Generated bindings changed. Run 'cargo test' and commit apps/desktop/src/api/bindings."
+            exit 1
+          fi
+          if [ -n "$(git status --porcelain -- apps/desktop/src/api/bindings)" ]; then
+            echo "::error::New generated bindings are not committed."
+            git status --porcelain -- apps/desktop/src/api/bindings
+            exit 1
+          fi
+
+      - name: Build the .msi installer
+        run: pnpm --filter @omnia/desktop tauri build --ci
+      - name: Locate the installer
+        id: msi
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem target/release/bundle/msi/*.msi | Select-Object -First 1
+          if (-not $msi) { throw "no .msi was produced" }
+          "path=$($msi.FullName)" >> $env:GITHUB_OUTPUT
+          "name=$($msi.Name)" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omnia-windows-msi
+          path: ${{ steps.msi.outputs.path }}
+          if-no-files-found: error
+
+      - name: Install the .msi
+        shell: pwsh
+        run: |
+          $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList '/i', '"${{ steps.msi.outputs.path }}"', '/qn', '/norestart', '/l*v', 'install.log'
+          if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 50; throw "install failed: $($p.ExitCode)" }
+          $exe = "$env:ProgramFiles\OMNIA\omnia.exe"
+          if (-not (Test-Path $exe)) { throw "omnia.exe not found at $exe" }
+          "OMNIA_E2E_EXE=$exe" >> $env:GITHUB_ENV
+
+      - name: End-to-end tests against the installed app
+        env:
+          OMNIA_E2E_DEFAULT_LOCATION: "1"
+        run: pnpm --filter @omnia/desktop e2e
+
+      - name: Uninstall keeps the data folder
+        shell: pwsh
+        run: |
+          $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList '/x', '"${{ steps.msi.outputs.path }}"', '/qn', '/norestart'
+          if ($p.ExitCode -ne 0) { throw "uninstall failed: $($p.ExitCode)" }
+          if (Test-Path "$env:ProgramFiles\OMNIA\omnia.exe") { throw "omnia.exe is still installed" }
+          if (-not (Test-Path "$env:LOCALAPPDATA\OMNIA\omnia.db")) { throw "the data folder did not survive uninstall" }
+          Write-Host "Uninstalled; data folder kept at $env:LOCALAPPDATA\OMNIA"
+
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failure-logs
+          path: |
+            install.log
+            ${{ env.LOCALAPPDATA }}/OMNIA/logs/
+          if-no-files-found: ignore
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: cargo audit
+        run: cargo audit
+      - name: pnpm audit (high and critical)
+        run: pnpm audit --audit-level high
