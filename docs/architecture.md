@@ -1,8 +1,8 @@
 # Architecture
 
 This is the working map of the code. The reasoning behind each decision is in the accepted
-[architecture decision record](https://claude.ai/artifact/3CQ3CBkCACEJzDCc3fw1BB) and the
-[V1 plan](https://claude.ai/artifact/Mx9m8ewUGwTD1hNayNXok5). When the code and this file disagree,
+[architecture decisions](decisions.md) and the
+[V1 plan](v1-plan.md). When the code and this file disagree,
 fix one of them in the same pull request.
 
 ## Shape
