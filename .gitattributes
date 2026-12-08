@@ -1,0 +1,5 @@
+# LF everywhere, including Windows checkouts, so generated files (ts-rs
+# bindings) match what is committed byte for byte.
+* text=auto eol=lf
+*.png binary
+*.ico binary
