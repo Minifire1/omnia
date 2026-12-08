@@ -986,6 +986,14 @@ button {
   color: var(--ink-strong);
 }
 
+.audit-tools .inline-field .field {
+  width: 200px;
+}
+
+.audit-chain .button {
+  white-space: nowrap;
+}
+
 .audit-table td {
   white-space: nowrap;
 }

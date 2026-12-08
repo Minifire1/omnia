@@ -214,7 +214,9 @@ export function AuditLog({ chain, onChainChecked }: Props) {
                   </td>
                   <td className="mono audit-resource">{entry.resource}</td>
                   <td className="mono audit-decision">{entry.decision}</td>
-                  <td className="audit-reason">{entry.reason}</td>
+                  <td className="audit-reason" title={entry.reason}>
+                    {shortenIds(entry.reason)}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -228,4 +230,9 @@ export function AuditLog({ chain, onChainChecked }: Props) {
       )}
     </div>
   );
+}
+
+/** Grant ids are UUIDs; the first eight characters are enough to tell them apart on screen. */
+function shortenIds(text: string): string {
+  return text.replace(/\b([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g, "$1…");
 }
