@@ -4,8 +4,8 @@
 
 OMNIA brings an AI assistant, a personal knowledge base and everyday working tools into one desktop app. It runs on your PC, works offline with local models, and never sends your data to a cloud provider without asking you first and showing exactly what will be sent.
 
-> **Status: planning. There is no code in this repository yet.**
-> V1 scope and architecture are being decided before any implementation starts. Anything below marked *planned*, *draft* or *TBD* can still change.
+> **Status: planning complete for V1. There is no code in this repository yet.**
+> The V1 scope and the architecture are decided. Implementation starts with milestone M0.
 
 ---
 
@@ -60,25 +60,26 @@ The full product (well beyond V1) is planned to cover:
 
 V1 proves the three ideas everything else depends on: **local-first AI, explicit consent before data leaves the PC, and permissions enforced in the Rust core rather than the UI.**
 
-> The V1 plan is a **draft awaiting approval.** Items below may still move.
+The V1 plan was approved on 8 December 2026.
 
-**Planned for V1**
+**In V1**
 
-- Windows 10/11 desktop app, English UI.
-- Chat with multiple conversations and streamed replies.
-- Local models through Ollama, working fully offline.
-- One cloud provider (*which one is TBD*), with a per-request consent screen showing the exact payload, target model and estimated cost.
-- A simple rule-based model router: local by default, cloud only as an approved proposal.
-- Local Markdown notes with folders, editor, preview and full-text search.
-- A core permission model with an append-only audit log.
-- No silent overwrites, a rebuildable search index, and export of all data as a ZIP.
-- A Windows `.msi` installer built by CI.
+- Windows 10/11 x64 desktop app, English UI.
+- Chat with multiple conversations, streamed replies, stop and regenerate.
+- Local models through Ollama (installed and managed by the user), working fully offline.
+- One cloud provider, **Anthropic Claude**, with a consent screen before every cloud request showing the exact payload, target model and estimated cost. Approving one request never approves the next.
+- A monthly spending cap for cloud use. Raising it is a critical action that always needs explicit approval.
+- A rule-based model router: local by default, cloud only as a proposal you approve, with a one-line reason for every choice.
+- Markdown notes stored in SQLite with folders, version history, a rich editor, full-text search and `.md` export.
+- A core permission model with an append-only, hash-chained audit log and a viewer.
+- No silent overwrites, a rebuildable search index, and export of all data as a ZIP (API keys excluded).
+- An unsigned Windows `.msi` installer built by CI. Code signing can come later; until then Windows SmartScreen will warn on install.
 
 **Not in V1** (V2 or later)
 
-Agents and automations, Agent/Code/Research modes, web search and browser, more than one cloud provider, semantic search and knowledge graph, AI-written notes or memory, linked external folders, sync/LAN/NAS/collaboration, password manager and vault, tray/background/auto-update, Linux, mobile, multimedia, 3D, science, finance, calendar and study tools.
+Agents and automations, Agent/Code/Research modes, web search and browser, more than one cloud provider, semantic search and knowledge graph, AI-written notes or memory, linked external folders, sync/LAN/NAS/collaboration, password manager, vault and master password, encryption at rest, tray/background/auto-update, portable build, Linux, mobile, multimedia, 3D, science, finance, calendar and study tools.
 
-### Roadmap (draft)
+### Roadmap
 
 Every milestone must end in a working, installable build.
 
@@ -87,42 +88,63 @@ Every milestone must end in a working, installable build.
 | **M0 Foundations** | Empty app shell that installs, starts, stores data and passes CI. Design system written down before any real screen. |
 | **M1 Local chat** | Chat with any installed Ollama model, fully offline, conversations saved locally. |
 | **M2 Permissions & audit** | Every sensitive action goes through one capability check in the core and is recorded. Built *before* cloud access on purpose. |
-| **M3 Cloud & consent** | One cloud provider, rule-based router, and a consent screen for every cloud request. |
-| **M4 Notes & search** | Markdown notes on disk, conflict-safe saving, history and full-text search. |
+| **M3 Cloud & consent** | Anthropic Claude, rule-based router, consent screen for every cloud request, usage tracking and the monthly spending cap. |
+| **M4 Notes & search** | Notes in SQLite with conflict-safe saving, history, the Tiptap editor, full-text search and `.md` export. |
 | **M5 Integration & release** | Attach notes to chats under the consent rules, export, first-run flow, accessibility pass, V1 release. |
 
-No dates are set yet.
+No dates are set yet. They will be proposed once M0 shows real velocity.
 
 ## Technology
 
-### Decided
+### Stack
 
 | Layer | Choice |
 | --- | --- |
 | Desktop shell | [Tauri 2](https://tauri.app) |
 | Frontend | React + TypeScript |
 | Core | Rust |
-| Structured data | SQLite (source of truth) |
-| Documents & attachments | Filesystem |
-| Python | Only for AI/scientific services where it is clearly justified |
+| Structured data | SQLite, the single source of truth |
+| Full-text search | SQLite FTS5 |
+| Semantic search (after V1) | [sqlite-vec](https://github.com/asg017/sqlite-vec) |
+| Notes and documents editor | [Tiptap 3](https://tiptap.dev) (ProseMirror) |
+| Code and Markdown source editor | [CodeMirror 6](https://codemirror.net) |
+| API keys in V1 | Windows Credential Manager |
+| Local models | [Ollama](https://ollama.com) |
+| Python | Only as sandboxed sidecars, where no reasonable Rust library exists |
 | Repository | Single monorepo |
-| Platforms | Windows first, Linux later, no mobile in V1 |
+| Platforms | Windows first, Linux later, no mobile |
 
-Derived indexes (full-text, vector) must always be rebuildable from the source data and never become the primary store.
+Search indexes are always derived from SQLite. They can be rebuilt at any time and are never backed up or treated as the primary store.
 
-### To be decided
+### Architecture
 
-The following are open and being settled in separate planning work. Until then they are **TBD**:
+OMNIA is **one Rust process with embedded engines**. The only extra processes are sandboxed third-party code and Python sidecars.
 
-- First cloud provider for V1.
-- Where API keys are stored in V1 (OS credential store vs. a dedicated vault).
-- Full-text search engine, editor component, and database access library.
-- Monorepo layout and module boundaries.
-- Whether V1 notes need encryption at rest.
-- Whether the V1 installer is code-signed.
-- UI test tooling.
-- Visual design direction and design system.
+The core is a Rust workspace of crates in four layers, with dependencies pointing downward only:
+
+| Layer | Responsibility |
+| --- | --- |
+| **Surface** | Tauri shell and the versioned command/event API the UI talks to. TypeScript types are generated from Rust. |
+| **Domain** | Notes and knowledge, chat, files, tasks, and later other areas. Domain modules never call each other directly. |
+| **Engine** | AI providers, model router and cloud-send approvals; later the agent orchestrator. |
+| **Platform** | Storage, search indexes, security and audit, credentials, sandbox, sync. |
+
+A few rules hold everywhere:
+
+- The UI never touches SQLite, the filesystem or the network. It only calls the API.
+- Every action on a resource carries a capability token, minted only by the security module. A permission is checked in one place, so neither the UI nor a future agent can do anything the other could not.
+- Only the storage module opens the database, and only one outbound HTTP client exists, which logs every request.
+
+### Security model over time
+
+- **V1:** data is not encrypted at rest beyond what Windows provides. The one API key lives in Windows Credential Manager.
+- **With the vault (after V1):** a master password locks the whole workspace (database, indexes and internal files), with a one-time recovery key. Existing data is encrypted in a single migration. Losing both the password and the recovery key means the data is gone; there is no backdoor.
+
+### Still open
+
 - Project licence.
+- Visual design direction (written down in `docs/design.md` during M0).
+- UI end-to-end test tooling and the SQLite access library, to be confirmed in M0.
 
 ## How the project will be built
 
