@@ -1,0 +1,47 @@
+name: Release
+
+# Publishing a GitHub Release builds the Windows installer from the release's
+# tag and attaches it, so people can download it without signing in and
+# without the 90-day expiry of CI artifacts. Tests already ran on main.
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  msi:
+    name: Build and attach the .msi
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install JavaScript dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the .msi installer
+        run: pnpm --filter @omnia/desktop tauri build --ci
+
+      - name: Attach the installer and its checksum to the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          $msi = Get-ChildItem target/release/bundle/msi/*.msi | Select-Object -First 1
+          if (-not $msi) { throw "no .msi was produced" }
+          $hash = (Get-FileHash $msi.FullName -Algorithm SHA256).Hash.ToLower()
+          "$hash  $($msi.Name)" | Out-File -Encoding ascii "$($msi.FullName).sha256"
+          gh release upload $env:TAG $msi.FullName "$($msi.FullName).sha256" --clobber --repo $env:GITHUB_REPOSITORY

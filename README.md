@@ -143,7 +143,9 @@ A few rules hold everywhere:
 - **With the vault (after V1):** a master password locks the whole workspace (database, indexes and internal files), with a one-time recovery key. Existing data is encrypted in a single migration. Losing both the password and the recovery key means the data is gone; there is no backdoor.
 
 The code map, the crate names and the rules above as they apply to the code are in
-[docs/architecture.md](docs/architecture.md). The provisional design system is in
+[docs/architecture.md](docs/architecture.md), the reasoning behind each choice in
+[docs/decisions.md](docs/decisions.md), and the full V1 plan in [docs/v1-plan.md](docs/v1-plan.md).
+The provisional design system is in
 [docs/design.md](docs/design.md).
 
 ### Still open
@@ -161,7 +163,7 @@ The code map, the crate names and the rules above as they apply to the code are 
 
 ## Try it
 
-There is no release yet. Each green CI run on `main` builds a Windows installer you can try.
+Builds are published as pre-releases on the [Releases page](https://github.com/Minifire1/omnia/releases).
 
 **What you will see.** M0 is only the foundation. You get the OMNIA window with its sidebar,
 placeholder Chat and Notes sections that say which milestone brings them, and a Settings section
@@ -171,14 +173,14 @@ internet.
 
 **Install it** (Windows 10/11 x64):
 
-1. Open the [CI runs on `main`](https://github.com/Minifire1/omnia/actions/workflows/ci.yml?query=branch%3Amain)
-   and pick the most recent one with a green check.
-2. At the bottom of the run page, under **Artifacts**, download `omnia-windows-msi`. GitHub only
-   lets signed-in users download artifacts, and each one expires after 90 days.
-3. Unzip it and run the `.msi` inside.
-4. The installer is not code-signed, so Windows SmartScreen will warn you. Choose **More info**,
-   then **Run anyway**.
-5. Open **OMNIA** from the Start menu.
+1. Open the [Releases page](https://github.com/Minifire1/omnia/releases) and download the `.msi`
+   from the newest release. A `.sha256` file next to it lets you check the download.
+2. Run the `.msi`. The installer is not code-signed, so Windows SmartScreen will warn you. Choose
+   **More info**, then **Run anyway**.
+3. Open **OMNIA** from the Start menu.
+
+Contributors can also download the `omnia-windows-msi` artifact from any green
+[CI run on `main`](https://github.com/Minifire1/omnia/actions/workflows/ci.yml?query=branch%3Amain).
 
 OMNIA keeps its data in `%LOCALAPPDATA%\OMNIA` (a SQLite database and daily log files).
 Uninstalling from Windows Settings removes the app but leaves that folder, so delete it by hand if
