@@ -4,8 +4,10 @@
 
 OMNIA brings an AI assistant, a personal knowledge base and everyday working tools into one desktop app. It runs on your PC, works offline with local models, and never sends your data to a cloud provider without asking you first and showing exactly what will be sent.
 
-> **Status: milestone M0 (Foundations).** The app shell builds, installs and stores its data,
-> but it has no features yet. Chat arrives in M1 and notes in M4.
+> **Status: early development, not usable as a workspace yet.**
+> Milestone M0 (Foundations) is done: the app installs, opens, remembers your theme and stores its
+> data locally, but there is no chat and there are no notes yet. Chat with local models arrives in
+> M1 and notes in M4. See the [roadmap](#roadmap).
 
 ---
 
@@ -157,15 +159,32 @@ The code map, the crate names and the rules above as they apply to the code are 
 - Each milestone has written acceptance criteria and ends with a short verification report covering what was tested, what was checked by hand, and known limitations.
 - Documentation is updated alongside the code it describes.
 
-## Getting started
+## Try it
 
-### Install a build
+There is no release yet. Each green CI run on `main` builds a Windows installer you can try.
 
-Every CI run on GitHub produces an unsigned `.msi` installer (artifact `omnia-windows-msi`). Windows
-SmartScreen warns about unsigned installers; choose "More info" and "Run anyway". OMNIA keeps its
-data in `%LOCALAPPDATA%\OMNIA`, and uninstalling leaves that folder in place.
+**What you will see.** M0 is only the foundation. You get the OMNIA window with its sidebar,
+placeholder Chat and Notes sections that say which milestone brings them, and a Settings section
+where you can switch between system, light and dark themes and see where OMNIA keeps its data. The
+theme you pick is saved and comes back on the next launch. Nothing in this build connects to the
+internet.
 
-### Develop
+**Install it** (Windows 10/11 x64):
+
+1. Open the [CI runs on `main`](https://github.com/Minifire1/omnia/actions/workflows/ci.yml?query=branch%3Amain)
+   and pick the most recent one with a green check.
+2. At the bottom of the run page, under **Artifacts**, download `omnia-windows-msi`. GitHub only
+   lets signed-in users download artifacts, and each one expires after 90 days.
+3. Unzip it and run the `.msi` inside.
+4. The installer is not code-signed, so Windows SmartScreen will warn you. Choose **More info**,
+   then **Run anyway**.
+5. Open **OMNIA** from the Start menu.
+
+OMNIA keeps its data in `%LOCALAPPDATA%\OMNIA` (a SQLite database and daily log files).
+Uninstalling from Windows Settings removes the app but leaves that folder, so delete it by hand if
+you want a clean slate.
+
+## Build from source
 
 Requirements on Windows 10/11 x64:
 
