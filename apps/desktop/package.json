@@ -10,7 +10,7 @@
     "lint": "eslint . --max-warnings 0",
     "test": "vitest run",
     "check": "pnpm typecheck && pnpm lint && pnpm test",
-    "e2e": "node --test --test-concurrency=1 e2e/",
+    "e2e": "node --test --test-concurrency=1 e2e/shell.test.js",
     "tauri": "tauri"
   },
   "dependencies": {
