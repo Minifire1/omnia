@@ -82,6 +82,10 @@ describe("M1 local chat", () => {
       await page.getByRole("table", { name: "Installed models" }).getByText("qwen3:8b").waitFor();
       await openChat(page);
       await page.getByText("ollama 0.0.0-mock · 2 models").waitFor();
+      // With no model used before, a new conversation starts with the first
+      // installed model by name; pick the one this test expects.
+      assert.equal(await page.getByRole("combobox").inputValue(), "llama3.2:3b");
+      await page.getByRole("combobox").selectOption("qwen3:8b");
 
       await send(page, `Hello ${planted}`);
       await page.getByRole("heading", { level: 1, name: `Hello ${planted}` }).waitFor();
@@ -162,6 +166,7 @@ describe("M1 local chat", () => {
       assert.equal(await page.getByText("Ollama is not running").count(), 0);
 
       ollama.script({ missing: true });
+      await page.getByRole("combobox").selectOption("qwen3:8b");
       await send(page, "Hello?");
       await messages(page).getByText(/is not installed in Ollama/).waitFor();
       await messages(page).getByText("ollama pull qwen3:8b").waitFor();
