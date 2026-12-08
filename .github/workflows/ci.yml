@@ -88,11 +88,37 @@ jobs:
         run: |
           $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList '/i', '"${{ steps.msi.outputs.path }}"', '/qn', '/norestart', '/l*v', 'install.log'
           if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 50; throw "install failed: $($p.ExitCode)" }
-          $exe = "$env:ProgramFiles\OMNIA\omnia.exe"
-          if (-not (Test-Path $exe)) { throw "omnia.exe not found at $exe" }
-          "OMNIA_E2E_EXE=$exe" >> $env:GITHUB_ENV
+          if (-not (Test-Path "$env:ProgramFiles\OMNIA\omnia.exe")) { throw "omnia.exe was not installed" }
 
-      - name: End-to-end tests against the installed app
+      - name: Installed app starts and creates its data folder
+        shell: pwsh
+        run: |
+          $data = "$env:LOCALAPPDATA\OMNIA"
+          if (Test-Path $data) { throw "$data already exists before first run" }
+          $app = Start-Process "$env:ProgramFiles\OMNIA\omnia.exe" -PassThru
+          $deadline = (Get-Date).AddSeconds(30)
+          while (-not ((Test-Path "$data\omnia.db") -and (Get-ChildItem "$data\logs\*.log" -ErrorAction SilentlyContinue))) {
+            if ($app.HasExited) { throw "omnia.exe exited with code $($app.ExitCode)" }
+            if ((Get-Date) -gt $deadline) { throw "no database or log after 30 s" }
+            Start-Sleep -Milliseconds 250
+          }
+          Start-Sleep -Seconds 2
+          if ($app.HasExited) { throw "omnia.exe exited with code $($app.ExitCode)" }
+          Get-Content "$data\logs\*.log"
+          taskkill /PID $app.Id /T /F | Out-Null
+
+      - name: Build the end-to-end test executable
+        # Same app plus the e2e-devtools feature, which lets the suite attach
+        # to WebView2. Built after the .msi so the shipped installer never has it.
+        shell: pwsh
+        run: |
+          pnpm --filter @omnia/desktop tauri build --ci --no-bundle --features e2e-devtools
+          New-Item -ItemType Directory -Force target/e2e | Out-Null
+          Copy-Item target/release/omnia.exe target/e2e/omnia.exe
+          "OMNIA_E2E_EXE=$((Resolve-Path target/e2e/omnia.exe).Path)" >> $env:GITHUB_ENV
+
+      - name: End-to-end tests
+        timeout-minutes: 10
         env:
           OMNIA_E2E_DEFAULT_LOCATION: "1"
         run: pnpm --filter @omnia/desktop e2e

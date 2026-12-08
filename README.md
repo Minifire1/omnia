@@ -187,7 +187,8 @@ pnpm --filter @omnia/desktop exec vite build
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace                 # also regenerates TypeScript bindings
-$env:OMNIA_E2E_EXE = "C:\path\to\omnia.exe"; pnpm --filter @omnia/desktop e2e
+pnpm --filter @omnia/desktop tauri build --no-bundle --features e2e-devtools
+$env:OMNIA_E2E_EXE = "$PWD\target\release\omnia.exe"; pnpm --filter @omnia/desktop e2e
 ```
 
 `cargo test` needs `apps/desktop/dist` to exist, so run the Vite build once first. Set

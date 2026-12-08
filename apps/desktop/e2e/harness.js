@@ -1,6 +1,7 @@
-// Launches the real OMNIA executable and attaches Playwright to its WebView2
-// window over the Chrome DevTools Protocol. Windows only: WebView2 is what
-// exposes the debugging port.
+// Launches OMNIA and attaches Playwright to its WebView2 window over the
+// Chrome DevTools Protocol. Windows only. The executable must be a test build
+// (cargo feature `e2e-devtools`), which opens the DevTools port named in
+// OMNIA_E2E_DEVTOOLS_PORT; the shipped app never does.
 
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:net";
@@ -44,31 +45,50 @@ async function waitFor(check, timeoutMs, what) {
 export async function launch(dataDir) {
   if (!EXE) throw new Error("set OMNIA_E2E_EXE to the omnia.exe to test");
   const port = await freePort();
-  const env = { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` };
+  const env = { ...process.env, OMNIA_E2E_DEVTOOLS_PORT: String(port) };
   if (dataDir === null) delete env.OMNIA_DATA_DIR;
   else env.OMNIA_DATA_DIR = dataDir;
 
   const startedAt = performance.now();
   const child = spawn(EXE, [], { env, stdio: "ignore" });
-  const exited = new Promise((resolve) => child.once("exit", resolve));
-
-  const endpoint = `http://127.0.0.1:${port}`;
-  await waitFor(async () => (await fetch(`${endpoint}/json/version`)).ok, 30_000, "the WebView2 debug port");
-  const browser = await chromium.connectOverCDP(endpoint);
-  const page = await waitFor(
-    () => browser.contexts().flatMap((c) => c.pages()).find((p) => p.url().includes("tauri.localhost")),
-    15_000,
-    "the OMNIA page",
+  let exitCode;
+  const exited = new Promise((resolve) =>
+    child.once("exit", (code) => {
+      exitCode = code;
+      resolve();
+    }),
   );
-  await page.waitForSelector("nav[aria-label='Sections'], main.fatal", { timeout: 15_000 });
-  const startupMs = performance.now() - startedAt;
+  let browser;
 
   async function close() {
-    await browser.close().catch(() => undefined);
+    await browser?.close().catch(() => undefined);
     // Ends omnia.exe and its WebView2 child processes.
-    spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+    if (exitCode === undefined) spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
     await exited;
   }
 
-  return { page, startupMs, close };
+  try {
+    const endpoint = `http://127.0.0.1:${port}`;
+    await waitFor(
+      async () => {
+        if (exitCode !== undefined) throw new Error(`omnia.exe exited early with code ${exitCode}`);
+        return (await fetch(`${endpoint}/json/version`)).ok;
+      },
+      30_000,
+      "the WebView2 DevTools port (is this an e2e-devtools build?)",
+    );
+    browser = await chromium.connectOverCDP(endpoint);
+    const page = await waitFor(
+      () => browser.contexts().flatMap((c) => c.pages()).find((p) => p.url().includes("tauri.localhost")),
+      15_000,
+      "the OMNIA page",
+    );
+    await page.waitForSelector("nav[aria-label='Sections'], main.fatal", { timeout: 15_000 });
+    const startupMs = performance.now() - startedAt;
+    return { page, startupMs, close };
+  } catch (error) {
+    // Never leave the app running: it would hold files open and keep node alive.
+    await close();
+    throw error;
+  }
 }

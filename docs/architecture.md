@@ -83,5 +83,7 @@ never edit a released migration, add a new one.
   plain SQL kept inside `omnia-store`.
 - **TypeScript types: `ts-rs`.** Generated from the Rust types, checked in CI.
 - **UI end-to-end tests: Playwright attached to WebView2 over the DevTools protocol.** This drives
-  the real installed app on Windows without a separate WebDriver. It only works on Windows; on
+  the real app window on Windows without a separate WebDriver. The DevTools port only opens in a
+  test build (cargo feature `e2e-devtools` plus `OMNIA_E2E_DEVTOOLS_PORT`), never in the shipped
+  `.msi`; CI separately starts the installed `.msi` build and checks it creates its data. It only works on Windows; on
   other platforms the UI is covered by Vitest and the IPC rules by `ipc_lockdown.rs`.

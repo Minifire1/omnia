@@ -50,8 +50,30 @@ pub fn run() {
             tracing::info!(elapsed_ms = started.elapsed().as_millis() as u64, "shell ready");
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .run(context())
         .expect("error while running OMNIA");
+}
+
+fn context() -> tauri::Context {
+    #[allow(unused_mut)]
+    let mut context = tauri::generate_context!();
+    #[cfg(feature = "e2e-devtools")]
+    enable_devtools_port(&mut context);
+    context
+}
+
+/// Opens the WebView2 DevTools port for the end-to-end suite (test builds only).
+#[cfg(feature = "e2e-devtools")]
+fn enable_devtools_port(context: &mut tauri::Context) {
+    let Some(port) = std::env::var("OMNIA_E2E_DEVTOOLS_PORT").ok().and_then(|p| p.parse::<u16>().ok()) else {
+        return;
+    };
+    tracing::warn!(port, "test build: WebView2 DevTools port enabled");
+    // Keep wry's defaults (it drops them when custom arguments are given).
+    let args = format!("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port={port}");
+    for window in &mut context.config_mut().app.windows {
+        window.additional_browser_args = Some(args.clone());
+    }
 }
 
 fn start_core() -> (Core, Option<LogGuard>) {
