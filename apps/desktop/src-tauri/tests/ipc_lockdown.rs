@@ -40,6 +40,10 @@ fn invoke(window: &WebviewWindow<MockRuntime>, origin: &str, cmd: &str, args: Va
     .map(|body| body.deserialize::<Value>().unwrap())
 }
 
+/// The origin Tauri serves the bundled UI from, which counts as "local".
+#[cfg(windows)]
+const APP_ORIGIN: &str = "http://tauri.localhost";
+#[cfg(not(windows))]
 const APP_ORIGIN: &str = "tauri://localhost";
 
 #[test]
