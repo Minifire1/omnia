@@ -36,7 +36,7 @@ async function search(page, words) {
   await page.keyboard.press("Control+k");
   const box = page.getByRole("combobox", { name: "Search notes" });
   await box.fill(words);
-  await page.getByRole("option").first().waitFor();
+  await page.getByRole("listbox", { name: "Matching notes" }).getByRole("option").first().waitFor();
   await page.keyboard.press("Enter");
   await box.waitFor({ state: "detached" });
 }

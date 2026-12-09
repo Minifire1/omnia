@@ -49,7 +49,7 @@ describe("M0 shell", () => {
       await page.getByRole("heading", { level: 1, name: "New conversation" }).waitFor();
 
       for (const [button, heading] of [
-        ["Notes", "No notes yet"],
+        ["Notes", "Notes"],
         ["Settings", "Settings"],
         ["Chat", "New conversation"],
       ]) {

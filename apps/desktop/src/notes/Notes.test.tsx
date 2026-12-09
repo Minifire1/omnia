@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { App } from "../App";
 import { fakeCore, note } from "../test/fakeCore";
-import { noteExtensions } from "./extensions";
+import { noteExtensions, noteMarkdown } from "./extensions";
 
 async function openNotes(user: ReturnType<typeof userEvent.setup>) {
   render(<App />);
@@ -21,12 +21,23 @@ describe("note text", () => {
       "- one\n- two\n  - nested\n\n1. first\n2. second",
       "> quoted\n\n```rust\nfn main() {}\n```\n\n---\n\nA [link](https://example.com) here.",
       "Line one  \nhard break\n\n## Sub\n\nplain text",
+      "Ends in a heading\n\n## Last",
+      "Ends in code\n\n```\nx\n```",
     ];
     for (const markdown of samples) {
       const editor = new Editor({ extensions: noteExtensions(), content: markdown, contentType: "markdown" });
-      expect(editor.getMarkdown()).toBe(markdown);
+      expect(noteMarkdown(editor)).toBe(markdown);
       editor.destroy();
     }
+  });
+
+  it("leaves out the empty line the editor keeps after a heading", () => {
+    const editor = new Editor({ extensions: noteExtensions(), content: "## Plan", contentType: "markdown" });
+    editor.commands.focus("end");
+    editor.commands.enter();
+    editor.commands.insertContent("Ship it");
+    expect(noteMarkdown(editor)).toBe("## Plan\n\nShip it");
+    editor.destroy();
   });
 });
 

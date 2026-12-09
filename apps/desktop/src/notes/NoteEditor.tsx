@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api, toUiError, type Folder, type Note } from "../api/client";
 import { useApproval } from "../permissions/ApprovalProvider";
-import { noteExtensions } from "./extensions";
+import { noteExtensions, noteMarkdown } from "./extensions";
 import { HistoryPanel } from "./HistoryPanel";
 import { SourceEditor } from "./SourceEditor";
 import { savedAt } from "./time";
@@ -62,7 +62,7 @@ export function NoteEditor({ initial, folders, onChanged, onTrashed, onCreated }
     contentType: "markdown",
     editorProps: { attributes: { class: "note-body md", "aria-label": "Note text", spellcheck: "true" } },
     onUpdate: ({ editor: e }) => {
-      draft.current.body = e.getMarkdown();
+      draft.current.body = noteMarkdown(e);
       schedule();
     },
   });
@@ -146,7 +146,7 @@ export function NoteEditor({ initial, folders, onChanged, onTrashed, onCreated }
     editor.commands.setContent(next.body, { contentType: "markdown", emitUpdate: false });
     if (!source) {
       // The editor may write the same text slightly differently; that is not an edit.
-      draft.current.body = editor.getMarkdown();
+      draft.current.body = noteMarkdown(editor);
       saved.current.body = draft.current.body;
     }
     setLoads((n) => n + 1);

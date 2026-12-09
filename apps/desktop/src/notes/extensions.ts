@@ -1,3 +1,4 @@
+import type { Editor } from "@tiptap/core";
 import { Markdown } from "@tiptap/markdown";
 import { Placeholder } from "@tiptap/extensions";
 import StarterKit from "@tiptap/starter-kit";
@@ -17,4 +18,14 @@ export function noteExtensions(placeholder = "") {
     Markdown,
     Placeholder.configure({ placeholder }),
   ];
+}
+
+/**
+ * The editor's text as Markdown, as it is saved. Empty paragraphs at the end
+ * (StarterKit's trailing node keeps one after a final heading or code block,
+ * so there is always a line to type on) are not part of the note, so trailing
+ * blank lines are dropped: a note that ends in a heading saves as it was.
+ */
+export function noteMarkdown(editor: Editor): string {
+  return editor.getMarkdown().replace(/\s+$/u, "");
 }
