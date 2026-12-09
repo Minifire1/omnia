@@ -7,7 +7,7 @@
 
 mod commands;
 
-use omnia_api::{Api, ApiError};
+use omnia_api::{Api, ApiError, CloudConfig};
 use omnia_kernel::{DataDir, LogGuard, Redactor, init_logging};
 
 /// What the commands run against: the open core, or the reason it failed.
@@ -18,7 +18,7 @@ pub enum Core {
 
 impl Core {
     pub fn open(data_dir: DataDir) -> Self {
-        match Api::open(data_dir, env!("CARGO_PKG_VERSION")) {
+        match Api::open_with(data_dir, env!("CARGO_PKG_VERSION"), cloud_config()) {
             Ok(api) => Self::Ready(Box::new(api)),
             Err(err) => {
                 tracing::error!(code = ?err.code, error = %err, "core failed to start");
@@ -57,6 +57,12 @@ pub fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
         commands::audit_log,
         commands::verify_audit_log,
         commands::export_audit_log,
+        commands::cloud_status,
+        commands::save_anthropic_key,
+        commands::check_anthropic_key,
+        commands::remove_anthropic_key,
+        commands::set_spend_cap,
+        commands::cloud_usage,
     ])
 }
 
@@ -94,6 +100,17 @@ fn enable_devtools_port(context: &mut tauri::Context) {
     for window in &mut context.config_mut().app.windows {
         window.additional_browser_args = Some(args.clone());
     }
+}
+
+/// The real Anthropic API and Windows Credential Manager. Test builds can
+/// point at a fake API on this PC instead, with keys kept in memory.
+fn cloud_config() -> CloudConfig {
+    #[cfg(feature = "e2e-devtools")]
+    if let Some(url) = std::env::var("OMNIA_E2E_ANTHROPIC_URL").ok().and_then(|u| omnia_kernel::Url::parse(&u).ok()) {
+        tracing::warn!(%url, "test build: cloud requests go to a fake API");
+        return CloudConfig::in_memory(url);
+    }
+    CloudConfig::default()
 }
 
 fn start_core() -> (Core, Option<LogGuard>) {

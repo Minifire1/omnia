@@ -21,6 +21,12 @@ const COMMANDS: &[&str] = &[
     "audit_log",
     "verify_audit_log",
     "export_audit_log",
+    "cloud_status",
+    "save_anthropic_key",
+    "check_anthropic_key",
+    "remove_anthropic_key",
+    "set_spend_cap",
+    "cloud_usage",
 ];
 
 fn main() {

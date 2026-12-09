@@ -6,30 +6,35 @@
 //! `apps/desktop/src/api/bindings`, and CI fails if the committed copy is
 //! out of date.
 
+mod cloud;
 mod error;
 mod permissions;
 mod types;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use omnia_ai::Ollama;
-use omnia_chat::Chat;
+use omnia_ai::{Anthropic, Ollama, SecretStore, SystemStore};
+use omnia_chat::{Backend, Chat, CloudCall, Spending};
 use omnia_kernel::{DataDir, Egress, parse_local_url};
 use omnia_security::{AUDIT_LOG_RESOURCE, Action, Permit, Request, Security, Subject as Actor};
 use omnia_store::{AuditQuery, Store};
 
+pub use cloud::{
+    BudgetInfo, CloudConsent, CloudModelInfo, CloudStatus, CloudUsage, ConsentMessage, KeyCheck, MAX_CAP_CENTS,
+    UsageEntry, usd,
+};
 pub use error::{ApiError, ErrorCode};
 pub use permissions::{
     ApprovalAnswer, ApprovalChoice, ApprovalRequest, AuditChain, AuditEntry, AuditExport, AuditFilter, AuditPage,
     Grant, Scope, Subject, Tier,
 };
 pub use types::{
-    AppInfo, ChatEvent, Conversation, Message, MessageRole, MessageStatus, ModelInfo, OllamaState, OllamaStatus,
-    Preferences, ThemePreference,
+    AppInfo, ChatEvent, Conversation, Message, MessageRole, MessageStatus, MessageUsage, ModelInfo, OllamaState,
+    OllamaStatus, Preferences, ThemePreference,
 };
 
 /// Bumped on any breaking change to a command or a type in this crate.
-pub const API_VERSION: u32 = 3;
+pub const API_VERSION: u32 = 4;
 
 /// Audit rows returned per page.
 pub const AUDIT_PAGE_SIZE: u32 = 200;
@@ -45,17 +50,70 @@ pub struct Api {
     egress: Egress,
     data_dir: DataDir,
     app_version: String,
+    /// Where provider keys live: Windows Credential Manager.
+    secrets: Box<dyn SecretStore>,
+    anthropic: Anthropic,
+    spending: Spending,
+    /// Whether api.anthropic.com answered last time OMNIA looked.
+    online: Mutex<Option<bool>>,
+}
+
+/// Where cloud requests go and where their keys are kept. The real API and
+/// Windows Credential Manager, unless a test says otherwise.
+pub struct CloudConfig {
+    pub secrets: Box<dyn SecretStore>,
+    /// The API's base address; `None` for the real one.
+    pub anthropic_base: Option<omnia_kernel::Url>,
+}
+
+impl Default for CloudConfig {
+    fn default() -> Self {
+        Self { secrets: Box::new(SystemStore), anthropic_base: None }
+    }
+}
+
+impl CloudConfig {
+    /// A fake API at `base` (on this PC) and keys kept in memory: for tests
+    /// and the end-to-end suite only.
+    pub fn in_memory(base: omnia_kernel::Url) -> Self {
+        Self { secrets: Box::new(omnia_ai::MemoryStore::default()), anthropic_base: Some(base) }
+    }
 }
 
 impl Api {
     /// Opens the database in `data_dir` (creating and migrating it if needed).
     pub fn open(data_dir: DataDir, app_version: impl Into<String>) -> Result<Self, ApiError> {
+        Self::open_with(data_dir, app_version, CloudConfig::default())
+    }
+
+    pub fn open_with(data_dir: DataDir, app_version: impl Into<String>, cloud: CloudConfig) -> Result<Self, ApiError> {
         data_dir.ensure()?;
         let store = Arc::new(Store::open(&data_dir.database_path())?);
         let chat = Chat::new(store.clone())?;
         // Checks the audit chain; a broken chain is reported, not fatal.
         let security = Security::open(store.clone())?;
-        Ok(Self { store, chat, security, egress: Egress::new(), data_dir, app_version: app_version.into() })
+        let egress = Egress::new();
+        let anthropic = match cloud.anthropic_base {
+            Some(base) => Anthropic::with_base(egress.clone(), base),
+            None => Anthropic::new(egress.clone()),
+        };
+        // A saved key is registered with the log redactor before anything
+        // could print it.
+        if let Ok(Some(key)) = cloud.secrets.get(omnia_ai::anthropic::PROVIDER) {
+            omnia_kernel::register_secret(&key);
+        }
+        Ok(Self {
+            store,
+            chat,
+            security,
+            egress,
+            data_dir,
+            app_version: app_version.into(),
+            secrets: cloud.secrets,
+            anthropic,
+            spending: Spending::default(),
+            online: Mutex::new(None),
+        })
     }
 
     pub fn app_info(&self) -> Result<AppInfo, ApiError> {
@@ -130,37 +188,98 @@ impl Api {
     }
 
     pub fn messages(&self, conversation_id: &str) -> Result<Vec<Message>, ApiError> {
-        Ok(self.chat.messages(conversation_id)?.into_iter().map(Into::into).collect())
+        let rows = self.chat.messages(conversation_id)?;
+        let usage = self.store.conversation_usage(conversation_id)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                let found = usage.iter().find(|u| u.message_id.as_deref() == Some(row.id.as_str()));
+                Message::from(row).with_usage(found)
+            })
+            .collect())
     }
 
     /// Sends a message (starting a new conversation when `conversation_id`
-    /// is `None`) and streams the reply to `on_event`. Returns the reply in
-    /// its final state: complete, stopped or failed with an explanation.
+    /// is `None`) to `provider`'s `model` and streams the reply to
+    /// `on_event`. Returns the reply in its final state: complete, stopped
+    /// or failed with an explanation.
+    ///
+    /// A cloud model first returns `approval_required` with the consent
+    /// screen; `exclude` lists messages the user left out of it.
     pub async fn send_message(
         &self,
         conversation_id: Option<&str>,
+        provider: &str,
         model: &str,
         text: &str,
+        exclude: &[String],
         mut on_event: impl FnMut(ChatEvent) + Send,
     ) -> Result<Message, ApiError> {
-        let ollama = self.ollama()?;
-        let permit = self.authorize_send(conversation_id)?;
+        let route = self.route(provider, model, conversation_id.is_none(), false)?;
         let mut sink = |update: omnia_chat::Update| on_event(update.into());
-        let reply = self.chat.send(&ollama, &permit, conversation_id, model, text, &mut sink).await?;
-        self.remember_model(model)?;
-        Ok(reply.into())
+        if !route.cloud {
+            let ollama = self.ollama()?;
+            let permit = self.authorize_send(conversation_id)?;
+            let reply =
+                self.chat.send_with(Backend::Local(&ollama), &permit, conversation_id, &route, text, &mut sink).await?;
+            self.remember_model(&route.model)?;
+            return Ok(reply.into());
+        }
+        let plan = self.chat.plan_send(conversation_id, &route.model, text, exclude)?;
+        let approved = self.approve_cloud(&plan, &route, conversation_id, exclude)?;
+        let call =
+            CloudCall { client: &self.anthropic, key: &approved.key, exclude, reservation: approved.reservation };
+        let reply = self
+            .chat
+            .send_with(Backend::Cloud(call), &approved.permit, conversation_id, &route, text, &mut sink)
+            .await?;
+        self.finish_cloud_reply(reply)
     }
 
     /// Writes a new reply in place of a failed or interrupted last one.
+    /// With no `provider` the conversation's own model writes it; a cloud
+    /// model here is a one-off ("Try with Claude") that leaves the
+    /// conversation's model as it was, and asks for consent like a send.
     pub async fn retry_reply(
         &self,
         conversation_id: &str,
+        provider: Option<&str>,
+        model: Option<&str>,
+        exclude: &[String],
         mut on_event: impl FnMut(ChatEvent) + Send,
     ) -> Result<Message, ApiError> {
-        let ollama = self.ollama()?;
-        let permit = self.authorize_send(Some(conversation_id))?;
+        let conversation = self.chat.conversation(conversation_id)?;
+        let provider = provider.unwrap_or(&conversation.provider);
+        let model = match model.or(conversation.model.as_deref()) {
+            Some(model) => model.to_owned(),
+            None => return Err(omnia_chat::ChatError::NoModel.into()),
+        };
+        let escalation = provider != conversation.provider;
+        let route = self.route(provider, &model, false, escalation)?;
         let mut sink = |update: omnia_chat::Update| on_event(update.into());
-        Ok(self.chat.retry(&ollama, &permit, conversation_id, &mut sink).await?.into())
+        if !route.cloud {
+            let ollama = self.ollama()?;
+            let permit = self.authorize_send(Some(conversation_id))?;
+            return Ok(self
+                .chat
+                .retry_with(Backend::Local(&ollama), &permit, conversation_id, &route, &mut sink)
+                .await?
+                .into());
+        }
+        let plan = self.chat.plan_retry(conversation_id, &route.model, exclude)?;
+        let approved = self.approve_cloud(&plan, &route, Some(conversation_id), exclude)?;
+        let call =
+            CloudCall { client: &self.anthropic, key: &approved.key, exclude, reservation: approved.reservation };
+        let reply =
+            self.chat.retry_with(Backend::Cloud(call), &approved.permit, conversation_id, &route, &mut sink).await?;
+        self.finish_cloud_reply(reply)
+    }
+
+    fn finish_cloud_reply(&self, reply: omnia_store::MessageRow) -> Result<Message, ApiError> {
+        self.note_cloud_outcome(reply.error_code.as_deref());
+        let usage = self.store.conversation_usage(&reply.conversation_id)?;
+        let found = usage.iter().find(|u| u.message_id.as_deref() == Some(reply.id.as_str()));
+        Ok(Message::from(reply.clone()).with_usage(found))
     }
 
     /// Stops the reply being written in the conversation. Returns false if none was.
@@ -172,9 +291,19 @@ impl Api {
         Ok(self.chat.rename(conversation_id, title)?.into())
     }
 
-    pub fn set_conversation_model(&self, conversation_id: &str, model: &str) -> Result<Conversation, ApiError> {
-        let conversation = self.chat.set_model(conversation_id, model)?;
-        self.remember_model(model)?;
+    /// Picks the model for the conversation's next replies. Picking a cloud
+    /// model sends nothing: every cloud request still asks first.
+    pub fn set_conversation_model(
+        &self,
+        conversation_id: &str,
+        provider: &str,
+        model: &str,
+    ) -> Result<Conversation, ApiError> {
+        let route = self.route(provider, model, false, false)?;
+        let conversation = self.chat.set_model(conversation_id, &route.provider, &route.model)?;
+        if !route.cloud {
+            self.remember_model(&route.model)?;
+        }
         Ok(conversation.into())
     }
 
@@ -266,7 +395,7 @@ impl Api {
     }
 
     /// Sending to the local Ollama is ordinary for the user: allowed and
-    /// recorded, never asked. Cloud providers (M3) are critical.
+    /// recorded, never asked. Cloud sends go through `approve_cloud`.
     fn authorize_send(&self, conversation_id: Option<&str>) -> Result<Permit, ApiError> {
         let mut request = Request::new(Actor::User, Action::ProviderSend, omnia_chat::OLLAMA_PROVIDER);
         if let Some(id) = conversation_id {
@@ -403,7 +532,8 @@ mod tests {
         {
             let (api, _mock) = api_with_mock(&tmp).await;
             let mut events = Vec::new();
-            let reply = api.send_message(None, "qwen3:8b", "Hello there", |e| events.push(e)).await.unwrap();
+            let reply =
+                api.send_message(None, "ollama", "qwen3:8b", "Hello there", &[], |e| events.push(e)).await.unwrap();
             assert_eq!(reply.status, MessageStatus::Complete);
             assert_eq!(reply.content, "Hello from the mock.");
             conversation_id = reply.conversation_id;
@@ -426,7 +556,7 @@ mod tests {
         let renamed = api.rename_conversation(&conversation_id, "Greetings").unwrap();
         assert_eq!(renamed.title, "Greetings");
         assert_eq!(
-            api.set_conversation_model(&conversation_id, "gemma3:4b").unwrap().model.as_deref(),
+            api.set_conversation_model(&conversation_id, "ollama", "gemma3:4b").unwrap().model.as_deref(),
             Some("gemma3:4b")
         );
         let asked = api.delete_conversation(&conversation_id).unwrap_err();
@@ -442,7 +572,7 @@ mod tests {
     async fn chat_errors_have_stable_codes() {
         let tmp = tempfile::tempdir().unwrap();
         let (api, _mock) = api_with_mock(&tmp).await;
-        let err = api.send_message(None, "qwen3:8b", "   ", |_| {}).await.unwrap_err();
+        let err = api.send_message(None, "ollama", "qwen3:8b", "   ", &[], |_| {}).await.unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidInput);
         assert_eq!(serde_json::to_value(&err).unwrap()["code"], "invalid_input");
         assert_eq!(api.rename_conversation("missing", "x").unwrap_err().code, ErrorCode::NotFound);

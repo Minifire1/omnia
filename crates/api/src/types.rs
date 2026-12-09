@@ -92,6 +92,8 @@ pub struct ModelInfo {
 pub struct Conversation {
     pub id: String,
     pub title: String,
+    /// `ollama` (on this PC) or `anthropic` (cloud).
+    pub provider: String,
     pub model: Option<String>,
     pub created_at: String,
     pub updated_at: String,
@@ -128,10 +130,21 @@ pub struct Message {
     pub thinking: Option<String>,
     /// The model that wrote a reply.
     pub model: Option<String>,
+    /// The provider that wrote a reply: `ollama` or `anthropic`.
+    pub provider: Option<String>,
+    /// Why the router sent the reply where it did, in one line, such as
+    /// "Local: qwen3:8b, chosen for this conversation".
+    pub route_reason: Option<String>,
+    /// What a cloud reply used and cost.
+    pub usage: Option<MessageUsage>,
     pub status: MessageStatus,
     /// Why a reply failed, as a stable code: `ollama_unreachable`,
     /// `model_not_found`, `ollama_error`, `ollama_stalled`, `interrupted`,
-    /// `not_ollama` or `not_local`.
+    /// `not_ollama`, `not_local`, or for cloud models `no_key`,
+    /// `credential_error`, `unknown_model`, `cloud_unreachable`, `cloud_auth`,
+    /// `cloud_forbidden`, `cloud_rate_limited`, `cloud_overloaded`,
+    /// `cloud_rejected`, `cloud_error`, `cloud_stalled`, `cloud_refused` or
+    /// `payload_mismatch`.
     pub error_code: Option<String>,
     pub error_message: Option<String>,
     #[ts(type = "number | null")]
@@ -139,6 +152,35 @@ pub struct Message {
     #[ts(type = "number | null")]
     pub eval_duration_ms: Option<u64>,
     pub created_at: String,
+}
+
+/// Tokens and cost of one cloud reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MessageUsage {
+    /// Prompt tokens, cached ones included.
+    #[ts(type = "number")]
+    pub input_tokens: u64,
+    #[ts(type = "number")]
+    pub output_tokens: u64,
+    /// Billionths of a US dollar.
+    #[ts(type = "number")]
+    pub cost_nano_usd: i64,
+    /// True when the reply was cut off and the count is OMNIA's estimate.
+    pub estimated: bool,
+}
+
+impl Message {
+    pub(crate) fn with_usage(mut self, usage: Option<&omnia_store::UsageRow>) -> Self {
+        self.usage = usage.map(|u| MessageUsage {
+            input_tokens: u.input_tokens + u.cache_read_tokens + u.cache_write_tokens,
+            output_tokens: u.output_tokens,
+            cost_nano_usd: u.cost_nano_usd,
+            estimated: u.estimated,
+        });
+        self
+    }
 }
 
 /// Progress of a reply, sent over the channel given to `send_message` and
@@ -165,7 +207,14 @@ pub enum ChatEvent {
 
 impl From<omnia_store::ConversationRow> for Conversation {
     fn from(row: omnia_store::ConversationRow) -> Self {
-        Self { id: row.id, title: row.title, model: row.model, created_at: row.created_at, updated_at: row.updated_at }
+        Self {
+            id: row.id,
+            title: row.title,
+            provider: row.provider,
+            model: row.model,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        }
     }
 }
 
@@ -182,6 +231,9 @@ impl From<omnia_store::MessageRow> for Message {
             content: row.content,
             thinking: row.thinking,
             model: row.model,
+            provider: row.provider,
+            route_reason: row.route_reason,
+            usage: None,
             status: match row.status {
                 S::Complete => MessageStatus::Complete,
                 S::Streaming => MessageStatus::Streaming,

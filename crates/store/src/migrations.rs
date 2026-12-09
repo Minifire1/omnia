@@ -100,6 +100,39 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
               hash TEXT NOT NULL
           ) STRICT;",
     },
+    Migration {
+        version: 4,
+        name: "cloud_models",
+        // A conversation remembers which provider its model belongs to;
+        // rows from M1 and M2 are all Ollama. A reply records its provider
+        // and the router's one-line reason for choosing it.
+        //
+        // cloud_usage has one row per cloud request, with the tokens the
+        // provider reported and the cost OMNIA worked out from its price
+        // table, in billionths of a US dollar. It has no foreign key on
+        // purpose: deleting a conversation must not hide money already spent
+        // from the monthly cap.
+        sql: "ALTER TABLE conversations ADD COLUMN provider TEXT NOT NULL DEFAULT 'ollama';
+          ALTER TABLE messages ADD COLUMN provider TEXT;
+          ALTER TABLE messages ADD COLUMN route_reason TEXT;
+
+          CREATE TABLE cloud_usage (
+              id                 TEXT PRIMARY KEY NOT NULL,
+              at_ms              INTEGER NOT NULL,
+              provider           TEXT NOT NULL,
+              model              TEXT NOT NULL,
+              conversation_id    TEXT,
+              message_id         TEXT,
+              input_tokens       INTEGER NOT NULL,
+              output_tokens      INTEGER NOT NULL,
+              cache_read_tokens  INTEGER NOT NULL,
+              cache_write_tokens INTEGER NOT NULL,
+              cost_nano_usd      INTEGER NOT NULL,
+              estimated          INTEGER NOT NULL CHECK (estimated IN (0, 1))
+          ) STRICT;
+          CREATE INDEX cloud_usage_by_time ON cloud_usage (at_ms);
+          CREATE INDEX cloud_usage_by_conversation ON cloud_usage (conversation_id);",
+    },
 ];
 
 /// The schema version this build of OMNIA writes.
@@ -163,6 +196,34 @@ mod tests {
         assert!(table_exists(&conn, "messages"));
         assert!(table_exists(&conn, "grants"));
         assert!(table_exists(&conn, "audit_log"));
+        assert!(table_exists(&conn, "cloud_usage"));
+    }
+
+    #[test]
+    fn upgrades_a_version_3_database_keeping_conversations_local() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let tx = conn.transaction().unwrap();
+        for m in &MIGRATIONS[..3] {
+            tx.execute_batch(m.sql).unwrap();
+        }
+        tx.pragma_update(None, "user_version", 3).unwrap();
+        tx.execute("INSERT INTO conversations (id, title, model) VALUES ('c1', 'Old chat', 'qwen3:8b')", []).unwrap();
+        tx.execute(
+            "INSERT INTO messages (id, conversation_id, role, content, model, status)
+             VALUES ('m1', 'c1', 'assistant', 'Hi', 'qwen3:8b', 'complete')",
+            [],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+
+        assert_eq!(migrate(&mut conn).unwrap(), 1);
+        let provider: String =
+            conn.query_row("SELECT provider FROM conversations WHERE id = 'c1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(provider, "ollama");
+        let (content, route): (String, Option<String>) = conn
+            .query_row("SELECT content, route_reason FROM messages WHERE id = 'm1'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((content.as_str(), route), ("Hi", None));
     }
 
     #[test]

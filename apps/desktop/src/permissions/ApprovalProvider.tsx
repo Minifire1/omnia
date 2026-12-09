@@ -8,8 +8,18 @@ import { ApprovalDialog } from "./ApprovalDialog";
  * question, sends the user's answer, and runs the command once more if it
  * was allowed. Resolves with null when the user denied. Any other error is
  * thrown as usual.
+ *
+ * On a cloud consent screen the user can also leave messages out: the
+ * request is then closed as edited and the command runs again with
+ * `exclude`, which builds a new request and asks again. Nothing is ever
+ * sent that the user did not see and allow.
  */
-export type WithApproval = <T>(run: () => Promise<T>) => Promise<T | null>;
+export type WithApproval = <T>(run: (exclude: string[]) => Promise<T>) => Promise<T | null>;
+
+/** The user's answer in the dialog: an edit carries the messages left out. */
+export type DialogAnswer =
+  | Exclude<ApprovalAnswer, { decision: "edit" }>
+  | { decision: "edit"; exclude: string[] };
 
 const ApprovalContext = createContext<WithApproval | null>(null);
 
@@ -21,7 +31,7 @@ export function useApproval(): WithApproval {
 
 interface Pending {
   request: ApprovalRequest;
-  resolve: (answer: ApprovalAnswer) => void;
+  resolve: (answer: DialogAnswer) => void;
 }
 
 export function ApprovalProvider({ children }: { children: ReactNode }) {
@@ -30,23 +40,27 @@ export function ApprovalProvider({ children }: { children: ReactNode }) {
 
   const ask = useCallback(
     (request: ApprovalRequest) =>
-      new Promise<ApprovalAnswer>((resolve) => {
+      new Promise<DialogAnswer>((resolve) => {
         setQueue((q) => [...q, { request, resolve }]);
       }),
     [],
   );
 
   const withApproval = useCallback<WithApproval>(
-    async <T,>(run: () => Promise<T>) => {
-      try {
-        return await run();
-      } catch (e) {
-        const error = toUiError(e);
-        if (error.code !== "approval_required" || !error.approval) throw e;
-        const answer = await ask(error.approval);
-        await api.answerApproval(error.approval.id, answer);
-        if (answer.decision === "deny") return null;
-        return await run();
+    async <T,>(run: (exclude: string[]) => Promise<T>) => {
+      let exclude: string[] = [];
+      // Each pass either finishes, or waits for the user's answer.
+      for (;;) {
+        try {
+          return await run(exclude);
+        } catch (e) {
+          const error = toUiError(e);
+          if (error.code !== "approval_required" || !error.approval) throw e;
+          const answer = await ask(error.approval);
+          await api.answerApproval(error.approval.id, answer.decision === "edit" ? { decision: "edit" } : answer);
+          if (answer.decision === "deny") return null;
+          if (answer.decision === "edit") exclude = answer.exclude;
+        }
       }
     },
     [ask],

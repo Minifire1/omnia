@@ -28,10 +28,34 @@ export function wordCount(text: string): number {
 
 /** The machine facts shown under a finished reply, e.g. "412 tokens · 38.2 tok/s". */
 export function replyFacts(message: Message): string[] {
+  if (message.usage) return usageFacts(message);
   const facts: string[] = [];
   if (message.evalCount !== null) facts.push(`${message.evalCount} tokens`);
   if (message.evalCount !== null && message.evalDurationMs) {
     facts.push(`${((message.evalCount * 1000) / message.evalDurationMs).toFixed(1)} tok/s`);
   }
   return facts;
+}
+
+/** A cost in billionths of a dollar, as "$0.42", or "$0.0034" below a cent. */
+export function usd(nano: number): string {
+  const dollars = nano / 1e9;
+  if (nano === 0 || Math.abs(nano) >= 1e7) return `$${dollars.toFixed(2)}`;
+  return `$${dollars.toFixed(4)}`;
+}
+
+/** "1,234" */
+export function count(n: number): string {
+  return n.toLocaleString("en-US");
+}
+
+/** What a cloud reply used, e.g. "1,200 in · 300 out · $0.0084". */
+export function usageFacts(message: Message): string[] {
+  const usage = message.usage;
+  if (!usage) return [];
+  return [
+    `${count(usage.inputTokens)} in`,
+    `${count(usage.outputTokens)} out`,
+    `${usd(usage.costNanoUsd)}${usage.estimated ? " (estimate)" : ""}`,
+  ];
 }

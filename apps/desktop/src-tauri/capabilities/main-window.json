@@ -24,6 +24,12 @@
     "allow-revoke-grant",
     "allow-audit-log",
     "allow-verify-audit-log",
-    "allow-export-audit-log"
+    "allow-export-audit-log",
+    "allow-cloud-status",
+    "allow-save-anthropic-key",
+    "allow-check-anthropic-key",
+    "allow-remove-anthropic-key",
+    "allow-set-spend-cap",
+    "allow-cloud-usage"
   ]
 }

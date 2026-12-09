@@ -32,6 +32,13 @@ pub enum ErrorCode {
     ApprovalRequired,
     /// The action is not permitted, whatever is approved.
     NotAllowed,
+    /// A cloud model cannot be used now (no key, or offline); the message
+    /// says why. Local models still work.
+    CloudUnavailable,
+    /// The request does not fit under the monthly cap for cloud models.
+    SpendCap,
+    /// Windows Credential Manager could not be used.
+    Credentials,
 }
 
 /// The only error shape that crosses into the UI.
@@ -112,7 +119,8 @@ impl From<ChatError> for ApiError {
             | ChatError::MessageTooLong { .. }
             | ChatError::NoModel
             | ChatError::InvalidTitle
-            | ChatError::NothingToRetry => ErrorCode::InvalidInput,
+            | ChatError::NothingToRetry
+            | ChatError::ApprovalOutdated => ErrorCode::InvalidInput,
         };
         Self::new(code, message)
     }
@@ -121,7 +129,7 @@ impl From<ChatError> for ApiError {
 impl From<EgressError> for ApiError {
     fn from(err: EgressError) -> Self {
         let code = match err {
-            EgressError::NotLocal(_) => ErrorCode::NotLocal,
+            EgressError::NotLocal(_) | EgressError::NotAllowed(_) => ErrorCode::NotLocal,
             EgressError::InvalidUrl(_) => ErrorCode::InvalidInput,
         };
         Self::new(code, err.to_string())

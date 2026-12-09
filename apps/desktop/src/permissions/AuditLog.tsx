@@ -19,7 +19,7 @@ interface Props {
 }
 
 /**
- * The audit log viewer: every allow and deny, newest first, with filters,
+ * The audit log viewer: every question, allow and deny, newest first, with filters,
  * the chain check and CSV export. It reloads whenever a command that can
  * record a decision finishes, and when the window regains focus.
  */
@@ -156,9 +156,10 @@ export function AuditLog({ chain, onChainChecked }: Props) {
               setDecision(e.target.value);
             }}
           >
-            <option value="">allow and deny</option>
+            <option value="">every decision</option>
             <option value="allow">allow</option>
             <option value="deny">deny</option>
+            <option value="ask">ask</option>
           </select>
         </label>
         <button type="button" className="button" onClick={() => void exportCsv()} disabled={exporting}>

@@ -2,8 +2,8 @@
 //! Keep logic out of here so it stays testable without a webview.
 
 use omnia_api::{
-    ApiError, AppInfo, ApprovalAnswer, AuditChain, AuditExport, AuditFilter, AuditPage, ChatEvent, Conversation, Grant,
-    Message, OllamaStatus, Preferences, ThemePreference,
+    ApiError, AppInfo, ApprovalAnswer, AuditChain, AuditExport, AuditFilter, AuditPage, ChatEvent, CloudStatus,
+    CloudUsage, Conversation, Grant, KeyCheck, Message, OllamaStatus, Preferences, ThemePreference,
 };
 use tauri::State;
 use tauri::ipc::Channel;
@@ -49,20 +49,25 @@ pub fn messages(core: State<'_, Core>, conversation_id: String) -> Result<Vec<Me
 pub async fn send_message(
     core: State<'_, Core>,
     conversation_id: Option<String>,
+    provider: String,
     model: String,
     text: String,
+    exclude: Vec<String>,
     on_event: Channel<ChatEvent>,
 ) -> Result<Message, ApiError> {
-    core.api()?.send_message(conversation_id.as_deref(), &model, &text, forward(on_event)).await
+    core.api()?.send_message(conversation_id.as_deref(), &provider, &model, &text, &exclude, forward(on_event)).await
 }
 
 #[tauri::command]
 pub async fn retry_reply(
     core: State<'_, Core>,
     conversation_id: String,
+    provider: Option<String>,
+    model: Option<String>,
+    exclude: Vec<String>,
     on_event: Channel<ChatEvent>,
 ) -> Result<Message, ApiError> {
-    core.api()?.retry_reply(&conversation_id, forward(on_event)).await
+    core.api()?.retry_reply(&conversation_id, provider.as_deref(), model.as_deref(), &exclude, forward(on_event)).await
 }
 
 #[tauri::command]
@@ -83,9 +88,10 @@ pub fn rename_conversation(
 pub fn set_conversation_model(
     core: State<'_, Core>,
     conversation_id: String,
+    provider: String,
     model: String,
 ) -> Result<Conversation, ApiError> {
-    core.api()?.set_conversation_model(&conversation_id, &model)
+    core.api()?.set_conversation_model(&conversation_id, &provider, &model)
 }
 
 #[tauri::command]
@@ -127,6 +133,37 @@ pub fn verify_audit_log(core: State<'_, Core>) -> Result<AuditChain, ApiError> {
 #[tauri::command]
 pub fn export_audit_log(core: State<'_, Core>) -> Result<AuditExport, ApiError> {
     core.api()?.export_audit_log()
+}
+
+#[tauri::command]
+pub async fn cloud_status(core: State<'_, Core>) -> Result<CloudStatus, ApiError> {
+    core.api()?.cloud_status().await
+}
+
+/// Takes the key once; no command ever returns it.
+#[tauri::command]
+pub async fn save_anthropic_key(core: State<'_, Core>, key: String) -> Result<CloudStatus, ApiError> {
+    core.api()?.save_anthropic_key(&key).await
+}
+
+#[tauri::command]
+pub async fn check_anthropic_key(core: State<'_, Core>) -> Result<KeyCheck, ApiError> {
+    core.api()?.check_anthropic_key().await
+}
+
+#[tauri::command]
+pub fn remove_anthropic_key(core: State<'_, Core>) -> Result<CloudStatus, ApiError> {
+    core.api()?.remove_anthropic_key()
+}
+
+#[tauri::command]
+pub fn set_spend_cap(core: State<'_, Core>, cents: u32) -> Result<CloudStatus, ApiError> {
+    core.api()?.set_spend_cap(cents)
+}
+
+#[tauri::command]
+pub fn cloud_usage(core: State<'_, Core>) -> Result<CloudUsage, ApiError> {
+    core.api()?.cloud_usage()
 }
 
 /// Sends reply progress to the webview. If the window is gone the reply

@@ -9,6 +9,8 @@ use crate::{Result, Store};
 pub struct ConversationRow {
     pub id: String,
     pub title: String,
+    /// The provider `model` belongs to: `ollama` or a cloud provider id.
+    pub provider: String,
     pub model: Option<String>,
     pub created_at: String,
     pub updated_at: String,
@@ -49,6 +51,11 @@ pub struct MessageRow {
     pub eval_count: Option<u64>,
     pub eval_duration_ms: Option<u64>,
     pub created_at: String,
+    /// The provider that wrote a reply (`None` on replies older than M3,
+    /// which all came from Ollama).
+    pub provider: Option<String>,
+    /// Why the router sent the reply where it did, in one line.
+    pub route_reason: Option<String>,
 }
 
 /// The final state of a reply.
@@ -84,9 +91,9 @@ impl MessageStatus {
     }
 }
 
-const CONVERSATION_COLUMNS: &str = "id, title, model, created_at, updated_at";
+const CONVERSATION_COLUMNS: &str = "id, title, model, created_at, updated_at, provider";
 const MESSAGE_COLUMNS: &str = "id, conversation_id, role, content, thinking, model, status, error_code, \
-                               error_message, eval_count, eval_duration_ms, created_at";
+                               error_message, eval_count, eval_duration_ms, created_at, provider, route_reason";
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 
 fn conversation_row(row: &Row<'_>) -> rusqlite::Result<ConversationRow> {
@@ -96,6 +103,7 @@ fn conversation_row(row: &Row<'_>) -> rusqlite::Result<ConversationRow> {
         model: row.get(2)?,
         created_at: row.get(3)?,
         updated_at: row.get(4)?,
+        provider: row.get(5)?,
     })
 }
 
@@ -125,6 +133,8 @@ fn message_row(row: &Row<'_>) -> rusqlite::Result<MessageRow> {
         eval_count: row.get::<_, Option<i64>>(9)?.map(|v| v.max(0) as u64),
         eval_duration_ms: row.get::<_, Option<i64>>(10)?.map(|v| v.max(0) as u64),
         created_at: row.get(11)?,
+        provider: row.get(12)?,
+        route_reason: row.get(13)?,
     })
 }
 
@@ -142,9 +152,18 @@ fn like_pattern(query: &str) -> String {
 }
 
 impl Store {
-    pub fn create_conversation(&self, id: &str, title: &str, model: Option<&str>) -> Result<ConversationRow> {
+    pub fn create_conversation(
+        &self,
+        id: &str,
+        title: &str,
+        provider: &str,
+        model: Option<&str>,
+    ) -> Result<ConversationRow> {
         let conn = self.conn();
-        conn.execute("INSERT INTO conversations (id, title, model) VALUES (?1, ?2, ?3)", params![id, title, model])?;
+        conn.execute(
+            "INSERT INTO conversations (id, title, provider, model) VALUES (?1, ?2, ?3, ?4)",
+            params![id, title, provider, model],
+        )?;
         Ok(conn.query_row(
             &format!("SELECT {CONVERSATION_COLUMNS} FROM conversations WHERE id = ?1"),
             [id],
@@ -181,8 +200,11 @@ impl Store {
         Ok(self.conn().execute("UPDATE conversations SET title = ?2 WHERE id = ?1", params![id, title])? > 0)
     }
 
-    pub fn set_conversation_model(&self, id: &str, model: &str) -> Result<bool> {
-        Ok(self.conn().execute("UPDATE conversations SET model = ?2 WHERE id = ?1", params![id, model])? > 0)
+    pub fn set_conversation_model(&self, id: &str, provider: &str, model: &str) -> Result<bool> {
+        Ok(self.conn().execute(
+            "UPDATE conversations SET provider = ?2, model = ?3 WHERE id = ?1",
+            params![id, provider, model],
+        )? > 0)
     }
 
     /// Deletes the conversation and all its messages.
@@ -218,6 +240,16 @@ impl Store {
         let row = tx.query_row(&format!("SELECT {MESSAGE_COLUMNS} FROM messages WHERE id = ?1"), [id], message_row)?;
         tx.commit()?;
         Ok(row)
+    }
+
+    /// Records which provider writes a reply and why the router chose it.
+    pub fn set_message_route(&self, id: &str, provider: &str, route_reason: &str) -> Result<MessageRow> {
+        let conn = self.conn();
+        conn.execute(
+            "UPDATE messages SET provider = ?2, route_reason = ?3 WHERE id = ?1",
+            params![id, provider, route_reason],
+        )?;
+        Ok(conn.query_row(&format!("SELECT {MESSAGE_COLUMNS} FROM messages WHERE id = ?1"), [id], message_row)?)
     }
 
     /// Writes the final text and state of a reply.
@@ -258,7 +290,7 @@ mod tests {
 
     fn store_with_conversation() -> Store {
         let store = Store::open_in_memory().unwrap();
-        store.create_conversation("c1", "Rust lifetimes", Some("qwen3:8b")).unwrap();
+        store.create_conversation("c1", "Rust lifetimes", "ollama", Some("qwen3:8b")).unwrap();
         store
     }
 
@@ -270,9 +302,12 @@ mod tests {
         assert_eq!(row.model.as_deref(), Some("qwen3:8b"));
 
         assert!(store.rename_conversation("c1", "Borrowing").unwrap());
-        assert!(store.set_conversation_model("c1", "llama3.2:3b").unwrap());
+        assert!(store.set_conversation_model("c1", "anthropic", "claude-opus-5-5").unwrap());
         let row = store.conversation("c1").unwrap().unwrap();
-        assert_eq!((row.title.as_str(), row.model.as_deref()), ("Borrowing", Some("llama3.2:3b")));
+        assert_eq!(
+            (row.title.as_str(), row.provider.as_str(), row.model.as_deref()),
+            ("Borrowing", "anthropic", Some("claude-opus-5-5"))
+        );
 
         assert!(!store.rename_conversation("missing", "x").unwrap());
         assert_eq!(store.conversation("missing").unwrap(), None);
@@ -281,8 +316,8 @@ mod tests {
     #[test]
     fn search_matches_titles_literally_and_lists_recent_first() {
         let store = store_with_conversation();
-        store.create_conversation("c2", "Budget 100% done", None).unwrap();
-        store.create_conversation("c3", "Trip to Rome", None).unwrap();
+        store.create_conversation("c2", "Budget 100% done", "ollama", None).unwrap();
+        store.create_conversation("c3", "Trip to Rome", "ollama", None).unwrap();
         // c1 becomes the most recently active.
         std::thread::sleep(std::time::Duration::from_millis(5));
         store.insert_message("m1", "c1", MessageRole::User, "hi", None, MessageStatus::Complete).unwrap();
@@ -306,6 +341,10 @@ mod tests {
             .insert_message("a", "c1", MessageRole::Assistant, "", Some("qwen3:8b"), MessageStatus::Streaming)
             .unwrap();
         assert_eq!(reply.status, MessageStatus::Streaming);
+        assert_eq!(reply.provider, None);
+        let routed = store.set_message_route("a", "ollama", "Local: qwen3:8b, chosen for this conversation").unwrap();
+        assert_eq!(routed.provider.as_deref(), Some("ollama"));
+        assert_eq!(routed.route_reason.as_deref(), Some("Local: qwen3:8b, chosen for this conversation"));
 
         let done = store
             .finish_message(

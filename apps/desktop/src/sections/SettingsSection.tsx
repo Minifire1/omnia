@@ -12,7 +12,9 @@ import {
 import { fileSize } from "../chat/format";
 import { AuditLog } from "../permissions/AuditLog";
 import { PermissionsSettings } from "../permissions/PermissionsSettings";
+import type { CloudCheck } from "../shell/cloud";
 import type { OllamaCheck } from "../shell/ollama";
+import { CloudSettings } from "./CloudSettings";
 import { SectionFrame } from "./SectionFrame";
 
 const THEMES: { value: ThemePreference; label: string }[] = [
@@ -27,10 +29,19 @@ interface Props {
   onPreferencesSaved: (prefs: Preferences) => void;
   onChainChecked: (chain: AuditChain) => void;
   ollama: OllamaCheck;
+  cloud: CloudCheck;
   focusOnMount: boolean;
 }
 
-export function SettingsSection({ info, prefs, onPreferencesSaved, onChainChecked, ollama, focusOnMount }: Props) {
+export function SettingsSection({
+  info,
+  prefs,
+  onPreferencesSaved,
+  onChainChecked,
+  ollama,
+  cloud,
+  focusOnMount,
+}: Props) {
   const theme = prefs.theme;
   const [error, setError] = useState<UiError | null>(null);
   // The choice being saved, shown as selected right away; cleared once the
@@ -79,6 +90,8 @@ export function SettingsSection({ info, prefs, onPreferencesSaved, onChainChecke
 
       <OllamaSettings prefs={prefs} onPreferencesSaved={onPreferencesSaved} ollama={ollama} />
 
+      <CloudSettings cloud={cloud} />
+
       <PermissionsSettings />
 
       <AuditLog chain={info.auditChain} onChainChecked={onChainChecked} />
@@ -98,7 +111,9 @@ export function SettingsSection({ info, prefs, onPreferencesSaved, onChainChecke
           <dd>{info.logsDir}</dd>
         </dl>
         <p className="hint">
-          Everything OMNIA stores is in the data folder. This build only connects to services on this PC.
+          Everything OMNIA stores is in the data folder, except the Anthropic API key, which is kept in Windows
+          Credential Manager. OMNIA connects only to services on this PC and, when you allow a request, to
+          api.anthropic.com.
         </p>
       </div>
     </SectionFrame>

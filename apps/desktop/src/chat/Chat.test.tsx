@@ -186,14 +186,14 @@ describe("chat", () => {
     fakeCore({
       conversations: [
         {
-          conversation: { id: "c1", title: "Trip to Lisbon", model: "qwen3:8b", createdAt: at(0), updatedAt: at(5) },
+          conversation: { id: "c1", title: "Trip to Lisbon", provider: "ollama", model: "qwen3:8b", createdAt: at(0), updatedAt: at(5) },
           messages: [
             message({ conversationId: "c1", role: "user", content: "Plan three days" }),
             message({ conversationId: "c1", role: "assistant", content: "Day one: Alfama." }),
           ],
         },
         {
-          conversation: { id: "c2", title: "Rust lifetimes", model: "qwen3:8b", createdAt: at(1), updatedAt: at(9) },
+          conversation: { id: "c2", title: "Rust lifetimes", provider: "ollama", model: "qwen3:8b", createdAt: at(1), updatedAt: at(9) },
           messages: [],
         },
       ],
@@ -242,7 +242,7 @@ describe("chat", () => {
   it("Escape denies an approval, and “always” stops the question until revoked", async () => {
     const at = new Date(Date.UTC(2026, 11, 8, 10, 0)).toISOString();
     const conversation = (id: string, title: string) => ({
-      conversation: { id, title, model: "qwen3:8b", createdAt: at, updatedAt: at },
+      conversation: { id, title, provider: "ollama", model: "qwen3:8b", createdAt: at, updatedAt: at },
       messages: [],
     });
     const core = fakeCore({ conversations: [conversation("a", "First"), conversation("b", "Second")] });
