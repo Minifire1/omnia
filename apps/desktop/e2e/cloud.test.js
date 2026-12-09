@@ -108,7 +108,7 @@ describe("M3 cloud models", () => {
 
       await messages(page).getByText("Hello from the mock Claude.").waitFor();
       await messages(page).getByText("Cloud: claude-opus-5-5, proposed after the local reply failed, approved by you").waitFor();
-      await messages(page).getByText(/1,200 in · 300 out · \$0\.0108/).waitFor();
+      await messages(page).getByText("1,200 in · 300 out · $0.01").waitFor();
       const sent = anthropic.messageRequests();
       assert.equal(sent.length, 1);
       assert.equal(sent[0].body.toString("utf8"), shown, "the bytes sent are the bytes shown");
