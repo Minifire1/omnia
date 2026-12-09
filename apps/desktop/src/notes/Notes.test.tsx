@@ -39,6 +39,13 @@ describe("note text", () => {
     expect(noteMarkdown(editor)).toBe("## Plan\n\nShip it");
     editor.destroy();
   });
+
+  it("saves the browser's no-break spaces as plain spaces", () => {
+    const editor = new Editor({ extensions: noteExtensions(), content: "", contentType: "markdown" });
+    editor.commands.insertContent("Ship M4\u00a0today");
+    expect(noteMarkdown(editor)).toBe("Ship M4 today");
+    editor.destroy();
+  });
 });
 
 describe("notes", () => {
