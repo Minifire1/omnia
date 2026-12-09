@@ -22,16 +22,18 @@ import type {
   CloudStatus,
   Grant,
   Conversation,
+  Folder,
   Message,
+  Note,
   OllamaStatus,
   ThemePreference,
   UsageEntry,
 } from "../api/client";
 
 export const INFO: AppInfo = {
-  apiVersion: 4,
-  appVersion: "0.4.0",
-  schemaVersion: 4,
+  apiVersion: 5,
+  appVersion: "0.5.0",
+  schemaVersion: 5,
   dataDir: "C:\\Users\\test\\AppData\\Local\\OMNIA",
   logsDir: "C:\\Users\\test\\AppData\\Local\\OMNIA\\logs",
   auditChain: { intact: true, rows: 0, problem: null, problemSeq: null, checkedAt: "2026-12-08T17:00:00.000Z" },
@@ -76,6 +78,15 @@ interface Options {
   grants?: Grant[];
   /** Cloud setup at startup: a saved key and a cap in cents. */
   cloud?: { keySaved?: boolean; capCents?: number; online?: boolean };
+  /** Notes and folders that exist at startup. */
+  notes?: Note[];
+  folders?: Folder[];
+}
+
+/** A note as crates/api returns it. */
+export function note(partial: Partial<Note> & Pick<Note, "title">): Note {
+  const at = partial.updatedAt ?? now();
+  return { id: nextId(), folderId: null, body: "", revision: 1, createdAt: at, updatedAt: at, trashedAt: null, ...partial };
 }
 
 export const TEST_KEY = "sk-ant-test-0123456789abcdef";
@@ -92,10 +103,12 @@ const CLOUD_MODELS = [
 const ALWAYS_LABEL: Record<string, string> = {
   "conversation.delete": "Always allow deleting conversations",
   "data.export": "Always allow this export",
+  "note.delete": "Always allow deleting notes",
 };
 const STANDING_LABEL: Record<string, string> = {
   "conversation.delete": "Delete conversations",
   "data.export": "Export data",
+  "note.delete": "Delete notes",
 };
 
 let counter = 0;
@@ -284,6 +297,41 @@ export function fakeCore(options: Options = {}) {
     };
     pending.set(request.id, request);
     throw { code: "approval_required", message: "This needs your approval first.", approval: request } satisfies ApiError;
+  };
+
+  // ---- Notes, as crates/api keeps them ----
+  const notes = new Map<string, Note>((options.notes ?? []).map((n) => [n.id, { ...n }]));
+  const folders = new Map<string, Folder>((options.folders ?? []).map((f) => [f.id, { ...f }]));
+  const versions = new Map<string, { id: string; noteId: string; revision: number; title: string; body: string; savedAt: string }[]>();
+  for (const n of notes.values()) {
+    versions.set(n.id, [{ id: nextId(), noteId: n.id, revision: n.revision, title: n.title, body: n.body, savedAt: n.updatedAt }]);
+  }
+  const live = () => [...notes.values()].filter((n) => n.trashedAt === null);
+  const trashed = () => [...notes.values()].filter((n) => n.trashedAt !== null);
+  const folderView = (f: Folder): Folder => ({
+    ...f,
+    notes: live().filter((n) => n.folderId === f.id).length,
+    folders: [...folders.values()].filter((c) => c.parentId === f.id).length,
+  });
+  const summary = (n: Note) => ({
+    id: n.id,
+    folderId: n.folderId,
+    title: n.title,
+    revision: n.revision,
+    createdAt: n.createdAt,
+    updatedAt: n.updatedAt,
+    trashedAt: n.trashedAt,
+  });
+  /** Writes a save the way the core does; every save here is its own version. */
+  const writeNote = (id: string, base: number, title: string, body: string): Note => {
+    const current = notes.get(id) ?? fail("not_found", "This note no longer exists.");
+    if (current.revision !== base) {
+      fail("conflict", `This note was changed somewhere else since you opened it (it is now at revision ${String(current.revision)}).`);
+    }
+    const next = { ...current, title: title.trim() || "Untitled", body, revision: current.revision + 1, updatedAt: now() };
+    notes.set(id, next);
+    versions.get(id)?.unshift({ id: nextId(), noteId: id, revision: next.revision, title: next.title, body, savedAt: next.updatedAt });
+    return { ...next };
   };
 
   const prefs = () => ({ theme, ollamaUrl, defaultModel });
@@ -526,7 +574,8 @@ export function fakeCore(options: Options = {}) {
           subject: "user",
           action: request.action,
           label: STANDING_LABEL[request.action] ?? request.action,
-          resource: request.action === "conversation.delete" ? "*" : request.resource,
+          resource:
+            request.action === "conversation.delete" || request.action === "note.delete" ? "*" : request.resource,
           scope: answer.scope,
           conversation: null,
           createdAt: now(),
@@ -614,6 +663,131 @@ export function fakeCore(options: Options = {}) {
       }
       case "cloud_usage":
         return { budget: budget(), requestsThisMonth: usage.length, recent: usage.map((u) => ({ ...u })) };
+
+      case "folders":
+        return [...folders.values()].map(folderView).sort((a, b) => a.name.localeCompare(b.name));
+      case "create_folder": {
+        const name = String(args.name).trim();
+        const parentId = (args.parentId as string | null | undefined) ?? null;
+        if ([...folders.values()].some((f) => f.parentId === parentId && f.name.toLowerCase() === name.toLowerCase())) {
+          fail("invalid_input", "There is already a folder with that name here.");
+        }
+        const folder: Folder = { id: nextId(), parentId, name, createdAt: now(), notes: 0, folders: 0 };
+        folders.set(folder.id, folder);
+        return folderView(folder);
+      }
+      case "rename_folder": {
+        const folder = folders.get(String(args.folderId)) ?? fail("not_found", "This folder no longer exists.");
+        folder.name = String(args.name).trim();
+        return folderView(folder);
+      }
+      case "delete_folder": {
+        const folder = folders.get(String(args.folderId)) ?? fail("not_found", "This folder no longer exists.");
+        const view = folderView(folder);
+        if (view.notes > 0 || view.folders > 0) fail("invalid_input", "The folder is not empty. Move or delete what it holds first.");
+        for (const n of trashed()) if (n.folderId === folder.id) n.folderId = null;
+        record("folder.delete", folder.id, "allow", "ordinary");
+        folders.delete(folder.id);
+        return null;
+      }
+      case "notes":
+        return live().map(summary).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      case "note":
+        return { ...(notes.get(String(args.noteId)) ?? fail("not_found", "This note no longer exists.")) };
+      case "create_note": {
+        const created = note({ title: String(args.title).trim() || "Untitled", folderId: (args.folderId as string | null) ?? null });
+        notes.set(created.id, created);
+        versions.set(created.id, [{ id: nextId(), noteId: created.id, revision: 1, title: created.title, body: "", savedAt: created.updatedAt }]);
+        return { ...created };
+      }
+      case "save_note":
+        return writeNote(String(args.noteId), Number(args.baseRevision), String(args.title), String(args.body));
+      case "move_note": {
+        const found = notes.get(String(args.noteId)) ?? fail("not_found", "This note no longer exists.");
+        found.folderId = (args.folderId as string | null) ?? null;
+        return { ...found };
+      }
+      case "delete_note": {
+        const id = String(args.noteId);
+        const found = notes.get(id) ?? fail("not_found", "This note no longer exists.");
+        if (found.trashedAt === null) fail("invalid_input", "Move the note to the trash before deleting it.");
+        authorize("note.delete", id, `Delete the note “${found.title}” and its whole history. This cannot be undone.`);
+        notes.delete(id);
+        versions.delete(id);
+        return null;
+      }
+      case "note_history":
+        return (versions.get(String(args.noteId)) ?? []).map((v) => ({
+          id: v.id,
+          revision: v.revision,
+          title: v.title,
+          startedAt: v.savedAt,
+          savedAt: v.savedAt,
+          chars: v.body.length,
+        }));
+      case "note_version": {
+        const version =
+          [...versions.values()].flat().find((v) => v.id === args.versionId) ??
+          fail("not_found", "This version of the note no longer exists.");
+        return { ...version };
+      }
+      case "restore_note_version": {
+        const version =
+          (versions.get(String(args.noteId)) ?? []).find((v) => v.id === args.versionId) ??
+          fail("not_found", "This version of the note no longer exists.");
+        return writeNote(String(args.noteId), Number(args.baseRevision), version.title, version.body);
+      }
+      case "search_notes": {
+        const words = String(args.query).toLowerCase().split(/\s+/).filter(Boolean);
+        if (words.length === 0) return [];
+        return live()
+          .filter((n) => words.every((w) => `${n.title} ${n.body}`.toLowerCase().includes(w)))
+          .map((n) => ({ note: summary(n), snippet: n.body.replace(/[#*`>]/g, "").trim().slice(0, 180) }));
+      }
+      case "search_index_status":
+      case "rebuild_search_index":
+        return { notes: live().length, indexed: live().length, inStep: true };
+      case "export_note": {
+        const found = notes.get(String(args.noteId)) ?? fail("not_found", "This note no longer exists.");
+        authorize("data.export", "notes", `Save the note “${found.title}” as a Markdown file in OMNIA's data folder.`);
+        return { path: `${INFO.dataDir}\\exports\\${found.title}.md`, notes: 1 };
+      }
+      case "export_notes": {
+        const folderId = (args.folderId as string | null | undefined) ?? null;
+        const inside = (id: string | null): boolean => {
+          if (folderId === null) return true;
+          for (let at = id; at !== null; at = folders.get(at)?.parentId ?? null) if (at === folderId) return true;
+          return false;
+        };
+        const count = live().filter((n) => inside(n.folderId)).length;
+        authorize("data.export", "notes", "Save notes as Markdown files in a new folder in OMNIA's data folder.");
+        return { path: `${INFO.dataDir}\\exports\\notes-2026-12-09`, notes: count };
+      }
+      case "trashed_notes":
+        return trashed()
+          .map(summary)
+          .sort((a, b) => (b.trashedAt ?? "").localeCompare(a.trashedAt ?? ""));
+      case "trash_note": {
+        const found = notes.get(String(args.noteId)) ?? fail("not_found", "This note no longer exists.");
+        found.trashedAt = now();
+        return { ...found };
+      }
+      case "restore_note": {
+        const found = notes.get(String(args.noteId)) ?? fail("not_found", "This note no longer exists.");
+        if (found.folderId !== null && !folders.has(found.folderId)) found.folderId = null;
+        found.trashedAt = null;
+        return { ...found };
+      }
+      case "empty_trash": {
+        const gone = trashed();
+        if (gone.length === 0) return 0;
+        authorize("note.delete", "trash", `Delete the ${String(gone.length)} notes in the trash and their history. This cannot be undone.`);
+        for (const n of gone) {
+          notes.delete(n.id);
+          versions.delete(n.id);
+        }
+        return gone.length;
+      }
       default:
         throw new Error(`unexpected command ${cmd}`);
     }
@@ -631,6 +805,13 @@ export function fakeCore(options: Options = {}) {
     grants: () => grants.map((g) => ({ ...g })),
     /** Cloud request bodies that were actually "sent", in order. */
     sentBodies: () => [...sentBodies],
+    /** Notes as the core holds them now. */
+    notes: () => [...notes.values()].map((n) => ({ ...n })),
+    /** Saves a note as if from another window. */
+    saveElsewhere: (id: string, body: string) => {
+      const current = notes.get(id);
+      if (current) writeNote(id, current.revision, current.title, body);
+    },
     spentNano: () => spentNano,
   };
 }

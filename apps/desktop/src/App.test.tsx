@@ -15,7 +15,7 @@ describe("app shell", () => {
     expect(items.map((b) => b.textContent)).toEqual(["ChatCtrl 1", "NotesCtrl 2", "SettingsCtrl 3"]);
     expect(await screen.findByRole("heading", { level: 1, name: "New conversation" })).toBeInTheDocument();
     expect(within(nav).getByRole("button", { name: /Chat/ })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByText("OMNIA 0.4.0")).toBeInTheDocument();
+    expect(screen.getByText("OMNIA 0.5.0")).toBeInTheDocument();
   });
 
   it("switches sections by click and by Ctrl+digit, focusing the heading from the keyboard", async () => {
@@ -25,7 +25,8 @@ describe("app shell", () => {
     await screen.findByRole("heading", { name: "New conversation" });
 
     await user.click(screen.getByRole("button", { name: /Notes/ }));
-    expect(screen.getByRole("heading", { level: 1, name: "No notes yet" })).toBeInTheDocument();
+    expect(await screen.findByText(/No notes yet/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Notes" })).toBeInTheDocument();
 
     await user.keyboard("{Control>}3{/Control}");
     const heading = screen.getByRole("heading", { level: 1, name: "Settings" });

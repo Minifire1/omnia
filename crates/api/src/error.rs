@@ -39,6 +39,9 @@ pub enum ErrorCode {
     SpendCap,
     /// Windows Credential Manager could not be used.
     Credentials,
+    /// The note was saved from somewhere else since it was loaded. Nothing
+    /// was written: load the note again, or save over it on purpose.
+    Conflict,
 }
 
 /// The only error shape that crosses into the UI.

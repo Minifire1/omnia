@@ -10,6 +10,7 @@ import {
   type UiError,
 } from "../api/client";
 import { fileSize } from "../chat/format";
+import { NotesSettings } from "../notes/NotesSettings";
 import { AuditLog } from "../permissions/AuditLog";
 import { PermissionsSettings } from "../permissions/PermissionsSettings";
 import type { CloudCheck } from "../shell/cloud";
@@ -91,6 +92,8 @@ export function SettingsSection({
       <OllamaSettings prefs={prefs} onPreferencesSaved={onPreferencesSaved} ollama={ollama} />
 
       <CloudSettings cloud={cloud} />
+
+      <NotesSettings />
 
       <PermissionsSettings />
 

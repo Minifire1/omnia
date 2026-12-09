@@ -4,13 +4,14 @@
 
 OMNIA brings an AI assistant, a personal knowledge base and everyday working tools into one desktop app. It runs on your PC, works offline with local models, and never sends your data to a cloud provider without asking you first and showing exactly what will be sent.
 
-> **Status: early development (v0.4, milestone M3).**
+> **Status: early development (v0.5, milestone M4).**
 > You can chat with the models installed in your local [Ollama](https://ollama.com), fully offline,
 > with conversations saved on your PC. With your own Anthropic API key you can also use Claude:
 > before every cloud message OMNIA shows exactly what would be sent and what it may cost, sends
 > nothing until you allow it, and stops at a monthly spending cap you set. Sensitive actions ask
 > for your approval first, and every decision is kept in a tamper-evident audit log you can view
-> and export in Settings. Notes arrive in M4. See the [roadmap](#roadmap).
+> and export in Settings. Markdown notes with folders, history and full-text search (Ctrl+K) are
+> kept in the same local database. See the [roadmap](#roadmap).
 
 ---
 
@@ -168,7 +169,7 @@ The provisional design system is in
 
 Builds are published as pre-releases on the [Releases page](https://github.com/Minifire1/omnia/releases).
 
-**What you will see.** OMNIA 0.4 (milestone M3) is a chat app that is local first. It finds
+**What you will see.** OMNIA 0.5 (milestone M4) is a chat app that is local first. It finds
 [Ollama](https://ollama.com) on your PC, lists the models you have installed, and lets you chat
 with any of them: replies stream in, you can stop them, and conversations are saved so you can
 search, rename and delete them later. Reasoning from thinking models such as `qwen3` is kept
@@ -180,7 +181,14 @@ appears in the model list. Before each message to Claude you see the full reques
 cost and what is left of your cap; you can leave earlier messages out, and nothing is sent until
 you allow that one request. When a local reply fails, "Try with Claude" offers the same thing as
 a one-off. Each reply says which model wrote it and why, and cloud replies show their cost.
-Without a key, OMNIA only connects to services on your own PC. Notes are still a placeholder.
+Without a key, OMNIA only connects to services on your own PC.
+
+Notes are Markdown text written in a formatting editor (Markdown shortcuts such as `#`, `-` or
+`**` work as you type) or straight as Markdown, saved on their own as you write (or at once with
+Ctrl+S), grouped in nested folders and kept with their history, so any earlier version can be
+restored. Ctrl+K searches the words of every note from anywhere in the app. A note, a folder or
+all notes can be exported as `.md` files. Deleted notes go to a trash first; deleting them for good
+asks.
 
 **Before you start,** install [Ollama](https://ollama.com/download) and at least one model, for
 example `ollama pull qwen3:8b` in a terminal. If Ollama listens somewhere other than
@@ -197,7 +205,8 @@ example `ollama pull qwen3:8b` in a terminal. If Ollama listens somewhere other 
 Contributors can also download the `omnia-windows-msi` artifact from any green
 [CI run on `main`](https://github.com/Minifire1/omnia/actions/workflows/ci.yml?query=branch%3Amain).
 
-OMNIA keeps its data in `%LOCALAPPDATA%\OMNIA` (a SQLite database and daily log files).
+OMNIA keeps its data in `%LOCALAPPDATA%\OMNIA` (a SQLite database, a rebuildable search index and
+daily log files).
 Uninstalling from Windows Settings removes the app but leaves that folder, so delete it by hand if
 you want a clean slate.
 

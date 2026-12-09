@@ -15,9 +15,10 @@ apps/desktop/            React + TypeScript UI (Vite)
 apps/desktop/src-tauri/  omnia-app      Surface   Tauri shell, window, startup wiring
 crates/api/              omnia-api      Surface   Versioned commands and their types (TypeScript generated)
 crates/chat/             omnia-chat     Domain    Conversations, the model router, consent-bound cloud replies, the spending cap
+crates/knowledge/        omnia-knowledge Domain   Markdown notes, folders, version history, search snippets, .md export
 crates/ai/               omnia-ai       Engine    Model providers: Ollama (M1) and Anthropic (M3); provider keys
 crates/security/         omnia-security Platform  authorize(), permission tiers, grants, the hash-chained audit log
-crates/store/            omnia-store    Platform  The only SQLite connection, migrations, settings, chat, grant and audit rows
+crates/store/            omnia-store    Platform  The only SQLite connection, migrations, settings, chat, grant, audit and note rows, the FTS5 index
 crates/kernel/           omnia-kernel   Foundation Data folder, logging with redaction, the outbound HTTP client
 ```
 
@@ -34,7 +35,8 @@ already assigns every later concern to a crate. The plan's names map onto it lik
 | `packages/ui`        | `apps/desktop/src/styles` for now   | when a second UI package needs it |
 
 A crate is created only when the milestone that needs it starts. `ai` and `chat` arrived in M1,
-`security` in M2; there is no `knowledge` crate yet.
+`security` in M2, `knowledge` in M4. There is no separate `index` crate yet: the full-text index
+lives in `omnia-store` (see Notes below) and moves out when the vector index (decision D1) arrives.
 
 ## Layers and rules
 
@@ -85,15 +87,17 @@ Dependencies point downward only: Surface → Domain → Engine → Platform →
 | ----------------------- | ------------------------------------------------ |
 | `omnia.db`              | SQLite database, the single source of truth      |
 | `logs/`                 | Rotating log files, secrets redacted             |
-| `exports/`              | Files the user exported (audit log CSV); never overwritten |
+| `index.db`              | The full-text search index (FTS5), derived from `omnia.db`; never backed up, rebuilt when missing |
+| `exports/`              | Files the user exported (audit log CSV, notes as `.md`); never overwritten |
 
-Tables (schema 4): `settings` (key/value: `ui.theme`, `ollama.url`, `chat.default_model`,
+Tables (schema 5): `settings` (key/value: `ui.theme`, `ollama.url`, `chat.default_model`,
 `cloud.monthly_cap_cents`), `conversations` (with `provider` and `model`) and `messages` (with the
 `provider` and `route_reason` of each reply); since M2 `grants`, `audit_log` and `audit_head`;
 since M3 `cloud_usage`, one row per cloud request with tokens and cost in billionths of a dollar.
 Ids are UUIDv7 text so records keep a stable identity when sync arrives. Deleting a conversation
 deletes its messages (foreign key cascade) but not its `cloud_usage` rows, so deleting a
-conversation never hides what was spent.
+conversation never hides what was spent. Since M4: `folders`, `notes` and `note_versions` (see
+Notes below).
 
 The Anthropic API key is not in the data folder: it is in Windows Credential Manager under
 `OMNIA` / `anthropic` (decided for V1; the vault replaces it in V2).
@@ -274,4 +278,86 @@ One cloud provider, Anthropic, called over its Messages API with streaming. The 
   PC, and it runs on every window focus, so recording it would bury real decisions.
 - **Property tests: `proptest`** (dev-dependency only) checks random sequences of approvals,
   grants, revokes and waiting against a reference model.
+
+
+## Notes (M4)
+
+A note is a title and its Markdown text, one row in `notes`, with its history in `note_versions`.
+`omnia-knowledge` owns the rules; `omnia-store` reads and writes the rows and keeps the search
+index in step in the same call.
+
+- **Markdown is the stored form.** The editor is Tiptap 3 with its StarterKit nodes and the
+  official `@tiptap/markdown` extension: a note is parsed from Markdown when it opens and written
+  back as Markdown when it is saved. A Vitest test checks that headings, lists, quotes, code,
+  links, emphasis and hard breaks come back byte for byte. Underline is switched off because
+  Markdown has no form for it. Links never open on click. The "Markdown" toggle swaps the rich
+  editor for a CodeMirror 6 view of the same text (decision D3); what is typed there is saved
+  exactly as written.
+- **Conflict-safe saving.** `revision` goes up by one on every save, and `save_note` names the
+  revision the editor started from. If the note has moved on, the save writes nothing and fails
+  with `conflict`; the UI stops saving and offers "save mine as a new note" or "load the saved
+  note". Nothing is overwritten silently. The editor saves 1 second after typing stops, at once
+  on Ctrl+S, when the note is closed or another one opened, and when the window is hidden. A save
+  whose title and text equal the stored note writes nothing.
+- **History.** The newest version always equals the note. A save within 10 minutes of the newest
+  version's first save is folded into it; a later save starts a new version. Restoring a version
+  saves it as a new version, so the replaced text stays in the history and a restore can be undone.
+  Versions are kept until the note is deleted for good.
+- **Trash.** "Move to trash" sets `trashed_at`; the note leaves the list and search but keeps its
+  text and history, and can be restored (outside any folder if its folder is gone). Deleting for
+  good, one note or the whole trash, is only possible from the trash and asks first.
+- **Folders** nest up to 8 levels. Only an empty folder (no notes, no subfolders) can be deleted;
+  notes in the trash that pointed at it go back to the top level. Folders cannot be moved into
+  another folder yet.
+- **Full-text search** (decision D2). `index.db` holds a contentless FTS5 table (`unicode61`,
+  diacritics folded) keyed by each note's stable `num` (AUTOINCREMENT, never reused), plus the
+  revision each note was indexed at. The store attaches it to its own connection, so the single
+  writer updates both files. The two files are not committed atomically together, so on every
+  start the indexed revisions are compared with the notes and the index is rebuilt if they
+  differ; a missing, damaged or older-format `index.db` is recreated. Settings can also rebuild it.
+  What the user types is turned into quoted prefix terms that must all match, so no input is an
+  FTS5 syntax error. Title matches weigh 8 times body matches (BM25). Notes in the trash are not
+  found. The snippet under a result is cut from the note itself, since the index keeps no text.
+  With 5,000 notes (about 25 MB of text) a query takes 0.5 to 19 ms in a release build
+  (`crates/store/tests/notes.rs`, ignored test `searching_five_thousand_notes_is_fast`).
+- **Export.** One note, one folder with its subfolders, or every note (a new folder with one
+  subfolder per notes folder), as `.md` files in `exports/`: the title as a heading, then the
+  text. File names are made safe for Windows and never replace an existing file.
+
+| Action          | Subject `user` | Subject `assistant` |
+| --------------- | -------------- | ------------------- |
+| `note.write`    | ordinary       | forbidden           |
+| `note.delete`   | sensitive      | sensitive           |
+| `folder.delete` | ordinary       | sensitive           |
+| `data.export` (resource `notes`) | sensitive | sensitive |
+
+Every write to a note (create, save, move, trash, restore, restore a version, folder create and
+rename) goes through `authorize()` as `note.write`, so the audit log shows that a note changed and
+when. In V1 only the user may write notes; the assistant is refused outright until a later
+milestone decides how it may. A standing grant for `note.delete` covers every note, like
+conversations. The audit log records note and folder ids only (or `notes`, `trash`), never titles
+or text, and logs carry ids and revisions only. Reading notes is not authorized in M4: only the
+user's own window can call the commands.
+
+## Choices made in M4
+
+- **A `knowledge` domain crate**, as the architecture record names it, rather than notes code in
+  `omnia-chat` or `omnia-api`.
+- **The index attached to the store's connection, not a second connection.** One writer, no
+  locking between two connections, and one place that knows both schemas. The cost is that the
+  two files commit separately, which the start-up check covers.
+- **`@tiptap/markdown` (MIT, from the Tiptap team) instead of a community Markdown extension.**
+  No paid or cloud Tiptap features are used. Tables, images and raw HTML are not in the rich
+  editor's schema: they can be written in the Markdown view and are kept as long as the note is
+  only edited there, but saving from the rich editor simplifies them.
+- **A revision number instead of a content hash** detects conflicting saves: it is cheaper, and
+  it also catches two saves of the same text from different places.
+- **Versions folded by a 10-minute window instead of a fixed count** (the plan guessed "last 20
+  versions"). Autosave every second would push useful versions out of a 20-entry list within a
+  minute of typing; a window keeps one version per working session and nothing is ever dropped.
+- **No `.md` copy on disk next to the database.** Decision G4 made SQLite rows the stored form
+  with Markdown export on request; this replaces the plan's "files on disk" criteria.
+- **Every saved edit is an audit row.** With autosave this is roughly one row per pause in
+  typing. Saves that change nothing write no row. If this proves too noisy, a later milestone can
+  fold them like versions.
 

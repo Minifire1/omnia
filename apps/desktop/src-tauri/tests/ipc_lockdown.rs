@@ -53,7 +53,7 @@ fn the_main_window_can_use_the_command_api() {
     let main = window(&app, "main");
 
     let info = invoke(&main, APP_ORIGIN, "app_info", json!({})).expect("app_info is allowed");
-    assert_eq!(info["schemaVersion"], 4);
+    assert_eq!(info["schemaVersion"], 5);
     assert_eq!(info["auditChain"]["intact"], true);
 
     let prefs = invoke(&main, APP_ORIGIN, "set_theme", json!({ "theme": "dark" })).expect("set_theme is allowed");
@@ -64,6 +64,26 @@ fn the_main_window_can_use_the_command_api() {
     let stopped =
         invoke(&main, APP_ORIGIN, "stop_reply", json!({ "conversationId": "none" })).expect("stop is allowed");
     assert_eq!(stopped, false);
+}
+
+#[test]
+fn notes_can_be_written_over_ipc_but_a_stale_save_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = app(&tmp);
+    let main = window(&app, "main");
+
+    let note = invoke(&main, APP_ORIGIN, "create_note", json!({ "folderId": null, "title": "From IPC" })).unwrap();
+    let id = note["id"].as_str().unwrap();
+    let args = |base: i64, body: &str| json!({ "noteId": id, "baseRevision": base, "title": "From IPC", "body": body });
+    let saved = invoke(&main, APP_ORIGIN, "save_note", args(1, "first")).expect("save_note is allowed");
+    assert_eq!(saved["revision"], 2);
+    let refused = invoke(&main, APP_ORIGIN, "save_note", args(1, "stale")).unwrap_err();
+    assert_eq!(refused["code"], "conflict");
+    let hits = invoke(&main, APP_ORIGIN, "search_notes", json!({ "query": "first" })).unwrap();
+    assert_eq!(hits[0]["note"]["id"], id);
+    invoke(&main, APP_ORIGIN, "trash_note", json!({ "noteId": id })).expect("trash_note is allowed");
+    let asked = invoke(&main, APP_ORIGIN, "delete_note", json!({ "noteId": id })).unwrap_err();
+    assert_eq!(asked["code"], "approval_required");
 }
 
 #[test]
