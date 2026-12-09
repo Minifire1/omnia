@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { App } from "../App";
 import { fakeCore, note } from "../test/fakeCore";
 import { noteExtensions, noteMarkdown } from "./extensions";
+import { SAVE_DELAY_MS } from "./NoteEditor";
 
 async function openNotes(user: ReturnType<typeof userEvent.setup>) {
   render(<App />);
@@ -61,9 +62,14 @@ describe("notes", () => {
     await user.clear(title);
     await user.type(title, "Groceries");
 
-    await waitFor(() => {
-      expect(calls.filter((c) => c.cmd === "save_note").at(-1)?.args).toMatchObject({ title: "Groceries" });
-    });
+    // The save comes after the autosave pause, which is as long as waitFor's
+    // default timeout: give it room on a slow machine.
+    await waitFor(
+      () => {
+        expect(calls.filter((c) => c.cmd === "save_note").at(-1)?.args).toMatchObject({ title: "Groceries" });
+      },
+      { timeout: SAVE_DELAY_MS + 3000 },
+    );
     expect(calls.find((c) => c.cmd === "save_note")?.args.baseRevision).toBe(1);
     const list = screen.getByRole("list", { name: "Notes" });
     expect(await within(list).findByRole("button", { name: /Groceries/ })).toBeInTheDocument();
@@ -192,12 +198,12 @@ describe("notes", () => {
     const title = await screen.findByRole("textbox", { name: "Note title" });
     await user.type(title, " B");
     await user.keyboard("{Control>}s{/Control}");
-    // Well inside the 1 s autosave pause.
+    // Before the autosave pause could have ended.
     await waitFor(
       () => {
         expect(calls.find((c) => c.cmd === "save_note")?.args.title).toBe("Plan B");
       },
-      { timeout: 400 },
+      { timeout: SAVE_DELAY_MS - 200 },
     );
   });
 
