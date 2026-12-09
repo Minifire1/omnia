@@ -1,3 +1,4 @@
+import { Selection } from "@tiptap/pm/state";
 import { EditorContent, useEditor, useEditorState, type Editor } from "@tiptap/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -260,7 +261,11 @@ export function NoteEditor({ initial, folders, onChanged, onTrashed, onCreated }
             onKeyDown={(e) => {
               if (e.key === "Enter") {
                 e.preventDefault();
-                editor.commands.focus("start");
+                // Focus now, not on the next frame as Tiptap's focus command
+                // does, so keys typed right after Enter land in the text.
+                const { state, view } = editor;
+                view.dispatch(state.tr.setSelection(Selection.atStart(state.doc)));
+                view.focus();
               }
             }}
           />

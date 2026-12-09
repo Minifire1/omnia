@@ -63,6 +63,18 @@ describe("notes", () => {
     expect(await screen.findByText(/^Saved .* · rev \d+$/)).toBeInTheDocument();
   });
 
+  it("moves focus to the text at once when Enter is pressed in the title", async () => {
+    fakeCore({ notes: [note({ id: "n1", title: "Plan", body: "x" })] });
+    const user = userEvent.setup();
+    await openNotes(user);
+    await user.click(screen.getByRole("button", { name: /Plan/ }));
+    const title = await screen.findByRole("textbox", { name: "Note title" });
+    title.focus();
+    await user.keyboard("{Enter}");
+    // No waiting for a frame: the next key must already land in the text.
+    expect(screen.getByRole("textbox", { name: "Note text" })).toHaveFocus();
+  });
+
   it("shows a stored note's Markdown as formatted text", async () => {
     fakeCore({ notes: [note({ id: "n1", title: "Plan", body: "## Steps\n\n- **ship** it" })] });
     const user = userEvent.setup();
