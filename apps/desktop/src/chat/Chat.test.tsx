@@ -111,6 +111,41 @@ describe("chat", () => {
     expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
   });
 
+  it("clears the message box as soon as the message is sent, not when the reply ends", async () => {
+    const core = fakeCore();
+    core.script({ kind: "hold", content: ["Counting: one"] });
+    const user = await openApp();
+    await waitFor(() => {
+      expect(screen.getByRole("combobox")).toHaveValue("qwen3:8b");
+    });
+    const box = screen.getByRole("textbox", { name: "Message" });
+    await user.type(box, "Count to ten{Enter}");
+
+    // The reply is still being written, and the box is already empty.
+    expect(await transcript().findByText("Counting: one")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+    expect(transcript().getByText("Count to ten")).toBeInTheDocument();
+    expect(box).toHaveValue("");
+    expect(box).toHaveFocus();
+
+    await user.click(screen.getByRole("button", { name: "Stop" }));
+    expect(await transcript().findByText("stopped")).toBeInTheDocument();
+    expect(box).toHaveValue("");
+  });
+
+  it("puts the text back in the box when the message is refused", async () => {
+    fakeCore({ sendError: { code: "busy", message: "A reply is still being written in this conversation." } });
+    const user = await openApp();
+    await waitFor(() => {
+      expect(screen.getByRole("combobox")).toHaveValue("qwen3:8b");
+    });
+    const box = screen.getByRole("textbox", { name: "Message" });
+    await user.type(box, "Keep me{Enter}");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("A reply is still being written");
+    expect(box).toHaveValue("Keep me");
+  });
+
   it("Escape in the message box stops the reply", async () => {
     const core = fakeCore();
     core.script({ kind: "hold", content: ["Long answer"] });

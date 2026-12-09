@@ -18,11 +18,16 @@ export function Composer({ busy, blockedReason, onSend, onStop }: Props) {
   async function submit(event?: SyntheticEvent) {
     event?.preventDefault();
     if (!canSend) return;
+    // Clear the box at once, as the message moves to the transcript, rather
+    // than when the reply finishes.
+    const sent = text;
+    setText("");
     setSending(true);
-    const accepted = await onSend(text);
+    const accepted = await onSend(sent);
     setSending(false);
-    // Keep the text if the core refused it, so nothing typed is lost.
-    if (accepted) setText("");
+    // The core refused it, so nothing was saved: put the text back unless
+    // something new has been typed meanwhile, so nothing typed is lost.
+    if (!accepted) setText((current) => (current === "" ? sent : current));
     input.current?.focus();
   }
 
