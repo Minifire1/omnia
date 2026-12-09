@@ -1,11 +1,13 @@
-import type { AppInfo, OllamaStatus } from "../api/client";
+import type { AppInfo, CloudStatus, OllamaStatus } from "../api/client";
+import { usd } from "../chat/format";
 
 interface Props {
   info: AppInfo | undefined;
   ollama: OllamaStatus | null;
+  cloud: CloudStatus | null;
 }
 
-export function StatusBar({ info, ollama }: Props) {
+export function StatusBar({ info, ollama, cloud }: Props) {
   return (
     <footer className="statusbar mono" aria-label="Status">
       {info ? (
@@ -22,7 +24,9 @@ export function StatusBar({ info, ollama }: Props) {
             {info.auditChain.intact ? "audit ok" : "audit chain broken"}
           </span>
           <span className="statusbar-sep" aria-hidden="true" />
-          <span>local only</span>
+          <span className="statusbar-cloud" data-available={cloud?.available ?? false}>
+            {cloudLabel(cloud)}
+          </span>
         </>
       ) : (
         <span>Opening workspace…</span>
@@ -41,4 +45,12 @@ function ollamaLabel(status: OllamaStatus | null): string {
     case "error":
       return "ollama: not answering";
   }
+}
+
+/** Cloud models are off unless a key is saved; then the month's spending. */
+function cloudLabel(status: CloudStatus | null): string {
+  if (!status?.keySaved) return "local only";
+  const spent = `${usd(status.budget.spentNanoUsd)} of ${usd(status.budget.capCents * 1e7)}`;
+  if (status.online === false) return `cloud offline · ${spent}`;
+  return `cloud ${status.available ? "ready" : "paused"} · ${spent}`;
 }

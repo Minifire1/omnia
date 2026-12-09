@@ -680,12 +680,31 @@ button {
   color: var(--ink-muted);
 }
 
+/* Where the reply came from and why: one quiet line, always present. */
+.turn-route {
+  margin-top: var(--space-1);
+  font-size: var(--text-meta);
+  color: var(--ink-muted);
+}
+
+.chat-cost {
+  align-self: flex-end;
+  font-size: var(--text-meta);
+  color: var(--ink-muted);
+}
+
 .turn-error {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: var(--space-2);
   font-size: var(--text-body);
+}
+
+.turn-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 
 .turn-command {
@@ -1092,4 +1111,100 @@ button {
   justify-content: flex-end;
   gap: var(--space-2);
   padding-top: var(--space-4);
+}
+
+/* ---- Cloud consent ---- */
+
+.approval-consent {
+  width: min(680px, calc(100vw - 2 * var(--space-6)));
+  max-height: calc(100vh - 2 * var(--space-6));
+  margin-top: var(--space-6);
+  overflow-y: auto;
+}
+
+.consent > * + * {
+  margin-top: var(--space-3);
+}
+
+.consent-messages {
+  min-width: 0;
+  margin-inline: 0;
+  margin-bottom: 0;
+  padding: 0;
+  border: 0;
+}
+
+.consent-messages ol {
+  max-height: 240px;
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  border-top: var(--border-hairline) solid var(--rule);
+}
+
+.consent-message {
+  display: grid;
+  grid-template-columns: 88px 1fr;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: var(--border-hairline) solid var(--rule);
+}
+
+.consent-message label {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.consent-message[data-included="false"] .consent-text {
+  color: var(--ink-muted);
+  text-decoration: line-through;
+}
+
+.consent-text {
+  margin: 0;
+  max-height: 6.5em;
+  overflow: hidden;
+  font-size: var(--text-small);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.consent-body pre {
+  max-height: 260px;
+  margin: var(--space-2) 0 0;
+  padding: var(--space-3);
+  overflow: auto;
+  font-size: var(--text-meta);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--surface-raised);
+  border: var(--border-hairline) solid var(--rule);
+}
+
+.consent-body summary {
+  cursor: pointer;
+}
+
+/* ---- Cloud settings ---- */
+
+.cloud-state[data-available="true"],
+.cloud-check {
+  color: var(--ink-strong);
+}
+
+.cloud-state,
+.cloud-budget {
+  font-size: var(--text-small);
+  color: var(--ink-muted);
+}
+
+.hint-inline {
+  font-size: var(--text-meta);
+  color: var(--ink-muted);
+}
+
+.statusbar-cloud[data-available="true"] {
+  color: var(--accent);
 }

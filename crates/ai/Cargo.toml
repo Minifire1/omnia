@@ -1,6 +1,6 @@
 [package]
 name = "omnia-ai"
-description = "Engine layer: model providers. M1 has one, the local Ollama server."
+description = "Engine layer: model providers. The local Ollama server (M1) and Anthropic's API (M3)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,8 @@ publish.workspace = true
 test-support = ["tokio/net", "tokio/io-util", "tokio/rt"]
 
 [dependencies]
+# Digest of an approved cloud payload; the same hash the audit chain uses.
+blake3.workspace = true
 omnia-kernel.workspace = true
 reqwest.workspace = true
 serde.workspace = true
@@ -18,6 +20,10 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+
+# The API key lives in Windows Credential Manager (decision G2 of the V1 plan).
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6", default-features = false, features = ["windows-native"] }
 
 [dev-dependencies]
 omnia-ai = { workspace = true, features = ["test-support"] }

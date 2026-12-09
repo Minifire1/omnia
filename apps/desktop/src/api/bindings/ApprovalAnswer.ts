@@ -4,4 +4,4 @@ import type { Scope } from "./Scope";
 /**
  * The user's answer to an approval request.
  */
-export type ApprovalAnswer = { "decision": "allow", scope: Scope, } | { "decision": "deny" };
+export type ApprovalAnswer = { "decision": "allow", scope: Scope, } | { "decision": "deny" } | { "decision": "edit" };

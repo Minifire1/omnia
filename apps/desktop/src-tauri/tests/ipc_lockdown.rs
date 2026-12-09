@@ -53,7 +53,7 @@ fn the_main_window_can_use_the_command_api() {
     let main = window(&app, "main");
 
     let info = invoke(&main, APP_ORIGIN, "app_info", json!({})).expect("app_info is allowed");
-    assert_eq!(info["schemaVersion"], 3);
+    assert_eq!(info["schemaVersion"], 4);
     assert_eq!(info["auditChain"]["intact"], true);
 
     let prefs = invoke(&main, APP_ORIGIN, "set_theme", json!({ "theme": "dark" })).expect("set_theme is allowed");
@@ -156,4 +156,29 @@ fn approvals_cannot_be_forged_over_ipc() {
 
     let grants = invoke(&main, APP_ORIGIN, "grants", json!({})).unwrap();
     assert_eq!(grants, json!([]));
+}
+
+#[test]
+fn cloud_requests_and_cap_raises_cannot_skip_the_question() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = app(&tmp);
+    let main = window(&app, "main");
+
+    let args = json!({
+        "conversationId": null,
+        "provider": "anthropic",
+        "model": "claude-opus-5-5",
+        "text": "hello",
+        "exclude": [],
+        "onEvent": "__CHANNEL__:1",
+    });
+    let refused = invoke(&main, APP_ORIGIN, "send_message", args).expect_err("nothing is sent without consent");
+    let code = refused["code"].as_str().unwrap_or_default().to_owned();
+    // No key (CI), no cap yet, or with a key and a cap: the consent screen.
+    assert!(["cloud_unavailable", "spend_cap", "approval_required"].contains(&code.as_str()), "{refused}");
+
+    let raise = invoke(&main, APP_ORIGIN, "set_spend_cap", json!({ "cents": 100_000 }));
+    assert_eq!(raise.unwrap_err()["code"], "approval_required", "raising the cap is critical");
+    let usage = invoke(&main, APP_ORIGIN, "cloud_usage", json!({})).expect("cloud_usage is allowed");
+    assert_eq!(usage["budget"]["capCents"], 0);
 }

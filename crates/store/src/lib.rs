@@ -9,6 +9,7 @@ mod conversations;
 mod grants;
 mod migrations;
 mod settings;
+mod usage;
 
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
@@ -19,6 +20,7 @@ pub use audit::{AuditQuery, AuditRow, GENESIS_HASH, NewAuditRow};
 pub use conversations::{ConversationRow, MessageOutcome, MessageRole, MessageRow, MessageStatus};
 pub use grants::GrantRow;
 pub use migrations::LATEST_SCHEMA_VERSION;
+pub use usage::UsageRow;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {

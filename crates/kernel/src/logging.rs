@@ -5,7 +5,7 @@
 
 use std::io::{self, Write};
 use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use regex::Regex;
 use tracing_appender::non_blocking::WorkerGuard;
@@ -107,6 +107,18 @@ impl<W: Write> Write for RedactingWriter<W> {
     }
 }
 
+/// The redactor of the installed logger, so code that handles a concrete
+/// secret can register it without holding a reference to the logger.
+static INSTALLED: OnceLock<Redactor> = OnceLock::new();
+
+/// Removes `secret` from all future log output of the installed logger.
+/// Does nothing when no logger is installed (tests, or logging failed).
+pub fn register_secret(secret: &str) {
+    if let Some(redactor) = INSTALLED.get() {
+        redactor.register_secret(secret);
+    }
+}
+
 /// Keeps the background log writer alive. Dropping it flushes pending lines.
 #[must_use = "logging stops when the guard is dropped"]
 pub struct LogGuard {
@@ -121,7 +133,8 @@ pub fn init_logging(logs_dir: &Path, redactor: Redactor) -> Result<LogGuard, Log
         .filename_suffix(LOG_FILE_SUFFIX)
         .max_log_files(MAX_LOG_FILES)
         .build(logs_dir)?;
-    let (writer, worker) = tracing_appender::non_blocking(RedactingWriter { inner: appender, redactor });
+    let (writer, worker) =
+        tracing_appender::non_blocking(RedactingWriter { inner: appender, redactor: redactor.clone() });
 
     let filter = EnvFilter::try_from_env(LOG_FILTER_ENV).unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt()
@@ -131,6 +144,7 @@ pub fn init_logging(logs_dir: &Path, redactor: Redactor) -> Result<LogGuard, Log
         .with_target(true)
         .try_init()
         .map_err(|_| LoggingError::AlreadyInstalled)?;
+    let _ = INSTALLED.set(redactor);
 
     Ok(LogGuard { _worker: worker })
 }

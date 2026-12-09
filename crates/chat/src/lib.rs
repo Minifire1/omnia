@@ -4,14 +4,27 @@
 //! up the history sent to the model, one reply at a time per conversation,
 //! stopping a reply, and saving every outcome, including failures, so the
 //! transcript always explains what happened. Message text is never logged.
+//!
+//! Since M3 a reply can also come from a cloud model. A cloud reply is only
+//! written with a permit bound to the digest of the exact request body the
+//! user approved, and that same body is what is sent.
+
+pub mod router;
+pub mod spend;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use omnia_ai::{AiError, ChatChunk, ChatTurn, Ollama, ReplyStats, Role};
+use omnia_ai::anthropic::{self, PreparedRequest};
+use omnia_ai::{AiError, Anthropic, ChatChunk, ChatTurn, Ollama, ReplyStats, Role, TokenUsage};
 use omnia_security::{Action, Permit};
-use omnia_store::{ConversationRow, MessageOutcome, MessageRole, MessageRow, MessageStatus, Store, StoreError};
+use omnia_store::{
+    ConversationRow, MessageOutcome, MessageRole, MessageRow, MessageStatus, Store, StoreError, UsageRow,
+};
 use tokio::sync::Notify;
+
+pub use router::Route;
+pub use spend::{Budget, OverCap, Reservation, Spending};
 
 /// Longest title kept from the first message, in characters.
 const AUTO_TITLE_CHARS: usize = 60;
@@ -41,6 +54,10 @@ pub enum ChatError {
     /// never something the user can cause.
     #[error("This action was not authorized.")]
     NotAuthorized,
+    /// The conversation changed between approval and sending, so the
+    /// approved request is no longer the one that would be sent.
+    #[error("The conversation changed after you approved the request. Send it again to review the new request.")]
+    ApprovalOutdated,
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -67,6 +84,42 @@ pub enum Update {
     },
     Thinking(String),
     Content(String),
+}
+
+/// Where a reply is written.
+pub enum Backend<'a> {
+    Local(&'a Ollama),
+    Cloud(CloudCall<'a>),
+}
+
+/// A cloud reply the user approved.
+pub struct CloudCall<'a> {
+    pub client: &'a Anthropic,
+    pub key: &'a str,
+    /// Ids of messages the user left out on the consent screen.
+    pub exclude: &'a [String],
+    /// Held against the monthly cap until the reply's cost is recorded.
+    pub reservation: Reservation,
+}
+
+/// One message of a planned cloud request, as the consent screen lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedTurn {
+    /// `None` for the message being sent now.
+    pub message_id: Option<String>,
+    pub role: Role,
+    pub text: String,
+    /// False when the user left it out.
+    pub included: bool,
+}
+
+/// A cloud request built before anything is saved or sent, so the user can
+/// review it. Building it again from the same conversation and the same
+/// choices gives the same bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudPlan {
+    pub turns: Vec<PlannedTurn>,
+    pub request: PreparedRequest,
 }
 
 pub struct Chat {
@@ -112,12 +165,12 @@ impl Chat {
     }
 
     /// Picks the model for the conversation's next replies.
-    pub fn set_model(&self, conversation_id: &str, model: &str) -> Result<ConversationRow, ChatError> {
+    pub fn set_model(&self, conversation_id: &str, provider: &str, model: &str) -> Result<ConversationRow, ChatError> {
         let model = model.trim();
         if model.is_empty() {
             return Err(ChatError::NoModel);
         }
-        if !self.store.set_conversation_model(conversation_id, model)? {
+        if !self.store.set_conversation_model(conversation_id, provider, model)? {
             return Err(ChatError::NotFound);
         }
         self.existing(conversation_id)
@@ -148,12 +201,8 @@ impl Chat {
         }
     }
 
-    /// Sends a message and streams the reply. With no `conversation_id` a
-    /// new conversation is created, titled after the message.
-    ///
-    /// Errors returned here happen before anything is saved. Once the reply
-    /// has started, every outcome (finished, stopped, failed) is saved and
-    /// returned as the final message.
+    /// Sends a message to a local model and streams the reply. See
+    /// [`Chat::send_with`].
     pub async fn send(
         &self,
         ollama: &Ollama,
@@ -163,28 +212,57 @@ impl Chat {
         text: &str,
         sink: &mut (dyn FnMut(Update) + Send),
     ) -> Result<MessageRow, ChatError> {
-        require(permit, Action::ProviderSend, OLLAMA_PROVIDER)?;
-        let model = model.trim();
+        let route = router::route(&router::RouteInput {
+            provider: OLLAMA_PROVIDER,
+            model: model.trim(),
+            new_conversation: conversation_id.is_none(),
+            local_default: None,
+            escalation: false,
+            cloud: router::CloudState { key_saved: false, online: None, cap_reached: true },
+        })
+        .map_err(|_| ChatError::NoModel)?;
+        self.send_with(Backend::Local(ollama), permit, conversation_id, &route, text, sink).await
+    }
+
+    /// Sends a message and streams the reply from where `route` says. With
+    /// no `conversation_id` a new conversation is created, titled after the
+    /// message. The conversation keeps `route`'s model for its next replies.
+    ///
+    /// Errors returned here happen before anything is saved. Once the reply
+    /// has started, every outcome (finished, stopped, failed) is saved and
+    /// returned as the final message.
+    pub async fn send_with(
+        &self,
+        backend: Backend<'_>,
+        permit: &Permit,
+        conversation_id: Option<&str>,
+        route: &Route,
+        text: &str,
+        sink: &mut (dyn FnMut(Update) + Send),
+    ) -> Result<MessageRow, ChatError> {
+        require(permit, Action::ProviderSend, &route.provider)?;
+        let model = route.model.trim();
         if model.is_empty() {
             return Err(ChatError::NoModel);
         }
-        if text.trim().is_empty() {
-            return Err(ChatError::EmptyMessage);
-        }
-        let chars = text.chars().count();
-        if chars > MAX_MESSAGE_CHARS {
-            return Err(ChatError::MessageTooLong { chars });
-        }
+        check_text(text)?;
+        let request = match &backend {
+            Backend::Local(_) => None,
+            Backend::Cloud(call) => {
+                let plan = self.plan_send(conversation_id, model, text, call.exclude)?;
+                Some(approved(permit, plan.request)?)
+            }
+        };
 
         let conversation = match conversation_id {
             Some(id) => {
                 let existing = self.existing(id)?;
-                if existing.model.as_deref() != Some(model) {
-                    self.store.set_conversation_model(id, model)?;
+                if existing.model.as_deref() != Some(model) || existing.provider != route.provider {
+                    self.store.set_conversation_model(id, &route.provider, model)?;
                 }
                 existing
             }
-            None => self.store.create_conversation(&new_id(), &auto_title(text), Some(model))?,
+            None => self.store.create_conversation(&new_id(), &auto_title(text), &route.provider, Some(model))?,
         };
         let running = self.start_running(&conversation.id)?;
 
@@ -196,10 +274,11 @@ impl Chat {
             None,
             MessageStatus::Complete,
         )?;
-        self.reply(ollama, &conversation.id, model, Some(user), &running, sink).await
+        self.reply(backend, request, &conversation.id, route, Some(user), &running, sink).await
     }
 
-    /// Writes a new reply in place of a failed or interrupted last reply.
+    /// Writes a new reply with the conversation's local model in place of a
+    /// failed or interrupted last reply. See [`Chat::retry_with`].
     pub async fn retry(
         &self,
         ollama: &Ollama,
@@ -207,33 +286,101 @@ impl Chat {
         conversation_id: &str,
         sink: &mut (dyn FnMut(Update) + Send),
     ) -> Result<MessageRow, ChatError> {
-        require(permit, Action::ProviderSend, OLLAMA_PROVIDER)?;
         let conversation = self.existing(conversation_id)?;
         let model = conversation.model.clone().ok_or(ChatError::NoModel)?;
+        let route = Route {
+            provider: OLLAMA_PROVIDER.into(),
+            reason: format!("Local: {model}, chosen for this conversation"),
+            model,
+            cloud: false,
+        };
+        self.retry_with(Backend::Local(ollama), permit, conversation_id, &route, sink).await
+    }
+
+    /// Writes a new reply in place of a failed or interrupted last reply,
+    /// from where `route` says. The conversation's own model choice is left
+    /// as it is: a cloud retry after a local failure is a one-off.
+    pub async fn retry_with(
+        &self,
+        backend: Backend<'_>,
+        permit: &Permit,
+        conversation_id: &str,
+        route: &Route,
+        sink: &mut (dyn FnMut(Update) + Send),
+    ) -> Result<MessageRow, ChatError> {
+        require(permit, Action::ProviderSend, &route.provider)?;
+        self.existing(conversation_id)?;
+        let request = match &backend {
+            Backend::Local(_) => None,
+            Backend::Cloud(call) => {
+                let plan = self.plan_retry(conversation_id, &route.model, call.exclude)?;
+                Some(approved(permit, plan.request)?)
+            }
+        };
         let running = self.start_running(conversation_id)?;
-        let last = self.store.messages(conversation_id)?.pop();
-        match last {
+        let failed = self.retryable_reply(conversation_id)?;
+        self.store.delete_message(&failed.id)?;
+        self.reply(backend, request, conversation_id, route, None, &running, sink).await
+    }
+
+    /// The cloud request that sending `text` would make, without saving or
+    /// sending anything.
+    pub fn plan_send(
+        &self,
+        conversation_id: Option<&str>,
+        model: &str,
+        text: &str,
+        exclude: &[String],
+    ) -> Result<CloudPlan, ChatError> {
+        check_text(text)?;
+        let mut turns = match conversation_id {
+            Some(id) => {
+                self.existing(id)?;
+                planned_turns(&self.store.messages(id)?, exclude)
+            }
+            None => Vec::new(),
+        };
+        turns.push(PlannedTurn { message_id: None, role: Role::User, text: text.to_owned(), included: true });
+        Ok(plan(model, turns))
+    }
+
+    /// The cloud request that retrying the failed last reply would make,
+    /// without saving or sending anything.
+    pub fn plan_retry(&self, conversation_id: &str, model: &str, exclude: &[String]) -> Result<CloudPlan, ChatError> {
+        self.existing(conversation_id)?;
+        let failed = self.retryable_reply(conversation_id)?;
+        let messages: Vec<MessageRow> =
+            self.store.messages(conversation_id)?.into_iter().filter(|m| m.id != failed.id).collect();
+        Ok(plan(model, planned_turns(&messages, exclude)))
+    }
+
+    /// The last reply, if it failed or was cut off.
+    fn retryable_reply(&self, conversation_id: &str) -> Result<MessageRow, ChatError> {
+        match self.store.messages(conversation_id)?.pop() {
             Some(m)
                 if m.role == MessageRole::Assistant
                     && matches!(m.status, MessageStatus::Failed | MessageStatus::Interrupted) =>
             {
-                self.store.delete_message(&m.id)?;
+                Ok(m)
             }
-            _ => return Err(ChatError::NothingToRetry),
+            _ => Err(ChatError::NothingToRetry),
         }
-        self.reply(ollama, conversation_id, &model, None, &running, sink).await
     }
 
+    // Each argument is one distinct piece of the reply; a struct would only
+    // rename them.
+    #[allow(clippy::too_many_arguments)]
     async fn reply(
         &self,
-        ollama: &Ollama,
+        backend: Backend<'_>,
+        request: Option<PreparedRequest>,
         conversation_id: &str,
-        model: &str,
+        route: &Route,
         user: Option<MessageRow>,
         running: &Running<'_>,
         sink: &mut (dyn FnMut(Update) + Send),
     ) -> Result<MessageRow, ChatError> {
-        let history = history(&self.store.messages(conversation_id)?);
+        let model = route.model.as_str();
         let reply = self.store.insert_message(
             &new_id(),
             conversation_id,
@@ -242,22 +389,67 @@ impl Chat {
             Some(model),
             MessageStatus::Streaming,
         )?;
+        let reply = self.store.set_message_route(&reply.id, &route.provider, &route.reason)?;
         sink(Update::Started { conversation: self.existing(conversation_id)?, user, reply: reply.clone() });
 
         let started = std::time::Instant::now();
         let mut text = Text::default();
-        let ending = stream_reply(ollama, model, &history, &running.stop, &mut text, sink).await;
+        let (ending, usage) = match (backend, request) {
+            (Backend::Cloud(call), Some(request)) => {
+                let (ending, usage) = stream_cloud(&call, &request, &running.stop, &mut text, sink).await;
+                if let Some((usage, estimated)) = usage {
+                    self.record_usage(conversation_id, &reply.id, &request.model, usage, estimated)?;
+                }
+                // The real cost is recorded; release the worst case.
+                drop(call.reservation);
+                (ending, usage.map(|(u, _)| u))
+            }
+            (Backend::Local(ollama), _) => {
+                let history = history(&self.store.messages(conversation_id)?);
+                (stream_local(ollama, model, &history, &running.stop, &mut text, sink).await, None)
+            }
+            (Backend::Cloud(_), None) => unreachable!("a cloud reply always has its approved request"),
+        };
         let outcome = text.into_outcome(&ending);
         tracing::info!(
             conversation = conversation_id,
+            provider = route.provider.as_str(),
             model,
             status = ?outcome.status,
             error_code = outcome.error_code.as_deref(),
             eval_count = outcome.eval_count,
+            input_tokens = usage.map(|u| u.input),
+            output_tokens = usage.map(|u| u.output),
             elapsed_ms = started.elapsed().as_millis() as u64,
             "reply finished"
         );
         Ok(self.store.finish_message(&reply.id, &outcome)?)
+    }
+
+    fn record_usage(
+        &self,
+        conversation_id: &str,
+        message_id: &str,
+        model: &str,
+        usage: TokenUsage,
+        estimated: bool,
+    ) -> Result<(), ChatError> {
+        let cost = anthropic::model(model).map(|m| m.cost(&usage)).unwrap_or_default();
+        self.store.insert_usage(&UsageRow {
+            id: new_id(),
+            at_ms: now_ms(),
+            provider: anthropic::PROVIDER.into(),
+            model: model.into(),
+            conversation_id: Some(conversation_id.into()),
+            message_id: Some(message_id.into()),
+            input_tokens: usage.input,
+            output_tokens: usage.output,
+            cache_read_tokens: usage.cache_read,
+            cache_write_tokens: usage.cache_write,
+            cost_nano_usd: cost,
+            estimated,
+        })?;
+        Ok(())
     }
 
     fn existing(&self, id: &str) -> Result<ConversationRow, ChatError> {
@@ -325,7 +517,7 @@ impl Text {
     }
 }
 
-async fn stream_reply(
+async fn stream_local(
     ollama: &Ollama,
     model: &str,
     history: &[ChatTurn],
@@ -364,19 +556,123 @@ async fn stream_reply(
     }
 }
 
+/// Streams an approved cloud request. Returns how it ended and, if the
+/// provider saw the request, its token usage and whether that is an
+/// estimate (a reply cut off before its final count).
+async fn stream_cloud(
+    call: &CloudCall<'_>,
+    request: &PreparedRequest,
+    stop: &Notify,
+    text: &mut Text,
+    sink: &mut (dyn FnMut(Update) + Send),
+) -> (Ending, Option<(TokenUsage, bool)>) {
+    let mut stream = tokio::select! {
+        biased;
+        () = stop.notified() => return (Ending::Stopped, None),
+        started = call.client.chat(call.key, request, &request.hash) => match started {
+            Ok(stream) => stream,
+            Err(e) => return (Ending::Failed(e), None),
+        },
+    };
+    let ending = loop {
+        // Dropping `stream` on stop closes the connection, which ends the
+        // request at Anthropic too.
+        let next = tokio::select! {
+            biased;
+            () = stop.notified() => break Ending::Stopped,
+            next = stream.next() => next,
+        };
+        match next {
+            Ok(Some(ChatChunk::Thinking(t))) => {
+                text.thinking.push_str(&t);
+                sink(Update::Thinking(t));
+            }
+            Ok(Some(ChatChunk::Content(c))) => {
+                text.content.push_str(&c);
+                sink(Update::Content(c));
+            }
+            Ok(Some(ChatChunk::Done(stats))) => break Ending::Done(stats),
+            Ok(None) => break Ending::Failed(AiError::CloudInterrupted),
+            Err(e) => break Ending::Failed(e),
+        }
+    };
+    let reported = stream.usage_so_far();
+    if reported.input == 0 {
+        // Nothing reached the model, so nothing is billed.
+        return (ending, None);
+    }
+    let finished = matches!(ending, Ending::Done(_)) || matches!(ending, Ending::Failed(AiError::CloudRefused));
+    if finished {
+        return (ending, Some((reported, false)));
+    }
+    // Cut off: the output count lags behind. Count what arrived, generously.
+    let received = (text.content.len() + text.thinking.len()) as u64;
+    let usage = TokenUsage { output: reported.output.max(received.div_ceil(2)), ..reported };
+    (ending, Some((usage, true)))
+}
+
+/// The permit must be for exactly this request body.
+fn approved(permit: &Permit, request: PreparedRequest) -> Result<PreparedRequest, ChatError> {
+    match permit.binding() {
+        Some(hash) if hash == request.hash => Ok(request),
+        Some(_) => Err(ChatError::ApprovalOutdated),
+        None => Err(ChatError::NotAuthorized),
+    }
+}
+
+fn check_text(text: &str) -> Result<(), ChatError> {
+    if text.trim().is_empty() {
+        return Err(ChatError::EmptyMessage);
+    }
+    let chars = text.chars().count();
+    if chars > MAX_MESSAGE_CHARS {
+        return Err(ChatError::MessageTooLong { chars });
+    }
+    Ok(())
+}
+
+/// The saved messages a cloud request would carry, the same ones a local
+/// model gets, each marked whether the user kept it.
+fn planned_turns(messages: &[MessageRow], exclude: &[String]) -> Vec<PlannedTurn> {
+    messages
+        .iter()
+        .filter(|m| !m.content.trim().is_empty())
+        .map(|m| PlannedTurn {
+            message_id: Some(m.id.clone()),
+            role: role(m.role),
+            text: m.content.clone(),
+            included: !exclude.contains(&m.id),
+        })
+        .collect()
+}
+
+fn plan(model: &str, turns: Vec<PlannedTurn>) -> CloudPlan {
+    let sent: Vec<ChatTurn> =
+        turns.iter().filter(|t| t.included).map(|t| ChatTurn { role: t.role, content: t.text.clone() }).collect();
+    CloudPlan { request: anthropic::prepare(model, &sent), turns }
+}
+
+fn role(role: MessageRole) -> Role {
+    match role {
+        MessageRole::User => Role::User,
+        MessageRole::Assistant => Role::Assistant,
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or_default()
+}
+
 /// What is sent to the model: every message with text, in order. Reasoning
 /// is not sent back, and empty failed replies are skipped.
 fn history(messages: &[MessageRow]) -> Vec<ChatTurn> {
     messages
         .iter()
         .filter(|m| !m.content.trim().is_empty())
-        .map(|m| ChatTurn {
-            role: match m.role {
-                MessageRole::User => Role::User,
-                MessageRole::Assistant => Role::Assistant,
-            },
-            content: m.content.clone(),
-        })
+        .map(|m| ChatTurn { role: role(m.role), content: m.content.clone() })
         .collect()
 }
 
@@ -390,6 +686,20 @@ pub fn error_code(error: &AiError) -> &'static str {
         AiError::Stalled { .. } => "ollama_stalled",
         AiError::Interrupted => "interrupted",
         AiError::NotOllama { .. } => "not_ollama",
+        AiError::NoKey => "no_key",
+        AiError::Credential(_) => "credential_error",
+        AiError::UnknownModel { .. } => "unknown_model",
+        AiError::CloudUnreachable => "cloud_unreachable",
+        AiError::CloudAuth => "cloud_auth",
+        AiError::CloudForbidden { .. } => "cloud_forbidden",
+        AiError::CloudRateLimited { .. } => "cloud_rate_limited",
+        AiError::CloudOverloaded => "cloud_overloaded",
+        AiError::CloudRejected { .. } => "cloud_rejected",
+        AiError::CloudError { .. } => "cloud_error",
+        AiError::CloudStalled { .. } => "cloud_stalled",
+        AiError::CloudInterrupted => "interrupted",
+        AiError::CloudRefused => "cloud_refused",
+        AiError::PayloadMismatch => "payload_mismatch",
     }
 }
 

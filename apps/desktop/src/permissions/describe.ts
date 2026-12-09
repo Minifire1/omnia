@@ -15,6 +15,12 @@ export function actionTitle(action: string): string {
       return "Revoke a permission";
     case "permission.grant":
       return "Grant a permission";
+    case "credential.write":
+      return "Change a provider key";
+    case "provider.check":
+      return "Check a provider key";
+    case "spend_cap.raise":
+      return "Raise the spending cap";
     default:
       return action;
   }

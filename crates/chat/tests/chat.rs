@@ -127,7 +127,7 @@ async fn the_model_is_chosen_per_conversation() {
     let sent: Vec<_> = f.mock.chat_requests().iter().map(|r| r["model"].as_str().unwrap().to_owned()).collect();
     assert_eq!(sent, ["qwen3:8b", "llama3.2:3b", "mistral:7b"]);
 
-    f.chat.set_model(&b.conversation_id, "qwen3:8b").unwrap();
+    f.chat.set_model(&b.conversation_id, "ollama", "qwen3:8b").unwrap();
     assert_eq!(model(&b.conversation_id).as_deref(), Some("qwen3:8b"));
 }
 
@@ -298,7 +298,7 @@ async fn rename_search_and_delete() {
 #[tokio::test]
 async fn replies_cut_off_by_a_restart_become_retryable() {
     let store = Arc::new(Store::open_in_memory().unwrap());
-    store.create_conversation("c1", "t", Some("qwen3:8b")).unwrap();
+    store.create_conversation("c1", "t", "ollama", Some("qwen3:8b")).unwrap();
     store.insert_message("u1", "c1", MessageRole::User, "Hi", None, MessageStatus::Complete).unwrap();
     store.insert_message("a1", "c1", MessageRole::Assistant, "", Some("qwen3:8b"), MessageStatus::Streaming).unwrap();
 

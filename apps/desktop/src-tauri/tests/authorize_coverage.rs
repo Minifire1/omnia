@@ -7,7 +7,7 @@
 //! The commands in `src/commands.rs` are one-line forwards to the `Api`
 //! method of the same name, so the methods are called directly here.
 
-use omnia_api::{Api, ApprovalAnswer, AuditFilter, Scope};
+use omnia_api::{Api, ApprovalAnswer, AuditFilter, CloudConfig, Scope};
 use omnia_kernel::DataDir;
 
 enum Effect {
@@ -43,6 +43,17 @@ const EFFECTS: &[(&str, Effect)] = &[
     ("audit_log", Exempt("reads the database")),
     ("verify_audit_log", Exempt("reads the database")),
     ("export_audit_log", Audited("data.export")),
+    (
+        "cloud_status",
+        Exempt(
+            "reads settings and the credential store; while a key is saved, a HEAD request checks that api.anthropic.com answers, carrying no key and no content",
+        ),
+    ),
+    ("save_anthropic_key", Audited("credential.write")),
+    ("check_anthropic_key", Audited("provider.check")),
+    ("remove_anthropic_key", Audited("credential.write")),
+    ("set_spend_cap", Audited("spend_cap.raise")),
+    ("cloud_usage", Exempt("reads the database")),
 ];
 
 /// The command names declared in build.rs.
@@ -56,7 +67,7 @@ fn declared_commands() -> Vec<String> {
 #[test]
 fn every_declared_command_is_classified() {
     let declared = declared_commands();
-    assert!(declared.len() >= 19, "parsed {declared:?}");
+    assert!(declared.len() >= 25, "parsed {declared:?}");
     for name in &declared {
         assert!(EFFECTS.iter().any(|(n, _)| n == name), "{name} is not classified in EFFECTS");
     }
@@ -76,11 +87,12 @@ fn last_row(api: &Api) -> Option<(i64, String)> {
 async fn every_sensitive_command_records_a_decision() {
     let tmp = tempfile::tempdir().unwrap();
     let mock = omnia_ai::testing::MockOllama::start().await;
-    let api = Api::open(DataDir::at(tmp.path()), "0.0.0-test").unwrap();
+    let cloud = omnia_ai::testing::MockAnthropic::start().await;
+    let api = Api::open_with(DataDir::at(tmp.path()), "0.0.0-test", CloudConfig::in_memory(cloud.url())).unwrap();
     let url = mock.url().as_str().to_owned();
     api.set_ollama_url(&url).unwrap();
-    let id = api.send_message(None, "qwen3:8b", "setup", |_| {}).await.unwrap().conversation_id;
-    let spare = api.send_message(None, "qwen3:8b", "spare", |_| {}).await.unwrap().conversation_id;
+    let id = api.send_message(None, "ollama", "qwen3:8b", "setup", &[], |_| {}).await.unwrap().conversation_id;
+    let spare = api.send_message(None, "ollama", "qwen3:8b", "spare", &[], |_| {}).await.unwrap().conversation_id;
 
     for (name, effect) in EFFECTS {
         let Audited(action) = effect else { continue };
@@ -88,9 +100,17 @@ async fn every_sensitive_command_records_a_decision() {
         match *name {
             "set_theme" => drop(api.set_theme(omnia_api::ThemePreference::Dark).unwrap()),
             "set_ollama_url" => drop(api.set_ollama_url(&url).unwrap()),
-            "send_message" => drop(api.send_message(Some(&id), "qwen3:8b", "hi", |_| {}).await.unwrap()),
-            "retry_reply" => drop(api.retry_reply(&id, |_| {}).await),
-            "set_conversation_model" => drop(api.set_conversation_model(&id, "gemma3:4b").unwrap()),
+            "send_message" => drop(api.send_message(Some(&id), "ollama", "qwen3:8b", "hi", &[], |_| {}).await.unwrap()),
+            "retry_reply" => drop(api.retry_reply(&id, None, None, &[], |_| {}).await),
+            "set_conversation_model" => drop(api.set_conversation_model(&id, "ollama", "gemma3:4b").unwrap()),
+            "save_anthropic_key" => drop(api.save_anthropic_key(omnia_ai::testing::MockAnthropic::KEY).await.unwrap()),
+            "check_anthropic_key" => assert!(api.check_anthropic_key().await.unwrap().ok),
+            "remove_anthropic_key" => drop(api.remove_anthropic_key().unwrap()),
+            "set_spend_cap" => {
+                let request = api.set_spend_cap(100).unwrap_err().approval.unwrap();
+                api.answer_approval(&request.id, ApprovalAnswer::Allow { scope: Scope::Once }).unwrap();
+                api.set_spend_cap(100).unwrap();
+            }
             "delete_conversation" => {
                 let request = api.delete_conversation(&spare).unwrap_err().approval.unwrap();
                 api.answer_approval(&request.id, ApprovalAnswer::Allow { scope: Scope::Once }).unwrap();

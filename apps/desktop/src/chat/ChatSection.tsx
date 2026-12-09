@@ -6,10 +6,12 @@ import {
   type ChatEvent,
   type Conversation,
   type Message,
+  type ModelChoice,
   type OllamaStatus,
   type UiError,
 } from "../api/client";
 import { useApproval } from "../permissions/ApprovalProvider";
+import type { CloudCheck } from "../shell/cloud";
 import type { OllamaCheck } from "../shell/ollama";
 import { Composer } from "./Composer";
 import { ConversationHeader } from "./ConversationHeader";
@@ -19,8 +21,11 @@ import { Transcript } from "./Transcript";
 
 interface Props {
   ollama: OllamaCheck;
+  cloud: CloudCheck;
+  /** The local model new conversations start with. */
   defaultModel: string | null;
   onModelUsed: (model: string) => void;
+  onOpenSettings: () => void;
   focusOnMount: boolean;
 }
 
@@ -34,7 +39,7 @@ interface LiveReply {
 
 const SEARCH_DELAY_MS = 150;
 
-export function ChatSection({ ollama, defaultModel, onModelUsed, focusOnMount }: Props) {
+export function ChatSection({ ollama, cloud, defaultModel, onModelUsed, onOpenSettings, focusOnMount }: Props) {
   const withApproval = useApproval();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [query, setQuery] = useState("");
@@ -42,7 +47,7 @@ export function ChatSection({ ollama, defaultModel, onModelUsed, focusOnMount }:
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   /** The model picked for the new conversation, if the user picked one. */
-  const [draftChoice, setDraftChoice] = useState<string | null>(null);
+  const [draftChoice, setDraftChoice] = useState<ModelChoice | null>(null);
   const [error, setError] = useState<UiError | null>(null);
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(new Set());
   const [draftSending, setDraftSending] = useState(false);
@@ -67,15 +72,22 @@ export function ChatSection({ ollama, defaultModel, onModelUsed, focusOnMount }:
 
   const selected = conversations.find((c) => c.id === selectedId) ?? null;
   const models = useMemo(() => ollama.status?.models.map((m) => m.name) ?? [], [ollama.status]);
-  // A new conversation starts with the user's pick, else the last model
-  // used if it is still installed, else the first installed one.
-  const draftModel =
-    draftChoice && models.includes(draftChoice)
+  const cloudModels = cloud.status?.models ?? [];
+  // A new conversation starts with the user's pick, else the last local
+  // model used if it is still installed, else the first installed one.
+  // Cloud is never the default: it is always the user's explicit choice.
+  const draftLocal = defaultModel && models.includes(defaultModel) ? defaultModel : (models[0] ?? null);
+  const draft: ModelChoice | null =
+    draftChoice && (draftChoice.provider === "anthropic" || models.includes(draftChoice.model))
       ? draftChoice
-      : defaultModel && models.includes(defaultModel)
-        ? defaultModel
-        : (models[0] ?? null);
-  const model = selected ? selected.model : draftModel;
+      : draftLocal
+        ? { provider: "ollama", model: draftLocal }
+        : null;
+  const choice: ModelChoice | null = selected
+    ? selected.model
+      ? { provider: selected.provider === "anthropic" ? "anthropic" : "ollama", model: selected.model }
+      : null
+    : draft;
 
   // ---- Loading -----------------------------------------------------------
 
@@ -198,31 +210,43 @@ export function ChatSection({ ollama, defaultModel, onModelUsed, focusOnMount }:
   );
 
   async function send(text: string): Promise<boolean> {
-    if (!model) return false;
+    if (!choice) return false;
     setError(null);
     const conversationId = selectedId;
     if (conversationId === null) setDraftSending(true);
     try {
-      const pending = api.sendMessage(conversationId, model, text, eventHandler(conversationId === null));
-      onModelUsed(model);
-      settle(await pending);
+      const run = (exclude: string[]) =>
+        api.sendMessage(conversationId, choice, text, exclude, eventHandler(conversationId === null));
+      // A cloud message shows the consent screen first; local ones never ask.
+      const pending = choice.provider === "anthropic" ? withApproval(run) : run([]);
+      if (choice.provider === "ollama") onModelUsed(choice.model);
+      const final = await pending;
+      if (final === null) return false; // denied: nothing was sent or saved
+      settle(final);
       return true;
     } catch (e) {
       setError(toUiError(e));
       return false;
     } finally {
       if (conversationId === null) setDraftSending(false);
+      if (choice.provider === "anthropic") cloud.refresh();
       reloadList(query);
     }
   }
 
-  async function retry() {
+  /** Retries the failed last reply, with the conversation's model or `other` once. */
+  async function retry(other: ModelChoice | null) {
     if (!selectedId) return;
     setError(null);
+    const toCloud = (other ?? choice)?.provider === "anthropic";
     try {
-      settle(await api.retryReply(selectedId, eventHandler(false)));
+      const run = (exclude: string[]) => api.retryReply(selectedId, other, exclude, eventHandler(false));
+      const final = toCloud ? await withApproval(run) : await run([]);
+      if (final) settle(final);
     } catch (e) {
       setError(toUiError(e));
+    } finally {
+      if (toCloud) cloud.refresh();
     }
   }
 
@@ -252,7 +276,7 @@ export function ChatSection({ ollama, defaultModel, onModelUsed, focusOnMount }:
     };
   }, [startNew]);
 
-  async function chooseModel(next: string) {
+  async function chooseModel(next: ModelChoice) {
     setError(null);
     if (!selected) {
       setDraftChoice(next);
@@ -261,7 +285,7 @@ export function ChatSection({ ollama, defaultModel, onModelUsed, focusOnMount }:
     try {
       const updated = await api.setConversationModel(selected.id, next);
       setConversations((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
-      onModelUsed(next);
+      if (next.provider === "ollama") onModelUsed(next.model);
     } catch (e) {
       setError(toUiError(e));
     }
@@ -299,10 +323,23 @@ export function ChatSection({ ollama, defaultModel, onModelUsed, focusOnMount }:
   // ---- Render ------------------------------------------------------------
 
   const busy = selectedId === null ? draftSending : busyIds.has(selectedId);
-  const blockedReason = sendBlockedReason(ollama.status, model);
+  const blockedReason =
+    choice?.provider === "anthropic"
+      ? cloudBlockedReason(cloud.status)
+      : sendBlockedReason(ollama.status, choice?.model ?? null);
   const lastReply = messages.at(-1);
   const canRetry =
     !busy && lastReply?.role === "assistant" && (lastReply.status === "failed" || lastReply.status === "interrupted");
+  // "Try with Claude": only a proposal, after a local reply failed, and only
+  // when cloud models can be used. The conversation itself stays local.
+  const escalationModel = cloud.status?.available ? cloud.status.escalationModel : null;
+  const escalation: ModelChoice | null =
+    canRetry && lastReply.provider !== "anthropic" && choice?.provider !== "anthropic" && escalationModel
+      ? { provider: "anthropic", model: escalationModel }
+      : null;
+  const escalationLabel = cloudModels.find((m) => m.id === escalation?.model)?.label ?? "Claude";
+  const cloudCost = messages.reduce((sum, m) => sum + (m.usage?.costNanoUsd ?? 0), 0);
+  const cloudLabel = cloudModels.find((m) => m.id === choice?.model)?.label ?? choice?.model;
 
   return (
     <div className="chat">
@@ -319,8 +356,10 @@ export function ChatSection({ ollama, defaultModel, onModelUsed, focusOnMount }:
         <ConversationHeader
           key={selectedId ?? "new"}
           conversation={selected}
-          model={model}
+          choice={choice}
           models={models}
+          cloud={cloud.status}
+          cloudCost={cloudCost}
           busy={busy}
           onModel={(m) => void chooseModel(m)}
           onRename={rename}
@@ -332,17 +371,44 @@ export function ChatSection({ ollama, defaultModel, onModelUsed, focusOnMount }:
             {error.message}
           </p>
         )}
-        {ollama.status && (ollama.status.state !== "ready" || ollama.status.models.length === 0) && (
-          <OllamaNotice check={ollama} />
+        {choice?.provider !== "anthropic" &&
+          ollama.status &&
+          (ollama.status.state !== "ready" || ollama.status.models.length === 0) && <OllamaNotice check={ollama} />}
+        {choice?.provider === "anthropic" && blockedReason !== null && (
+          <div className="notice-error chat-error" role="note">
+            <p>{blockedReason}</p>
+            <button type="button" className="button" onClick={onOpenSettings}>
+              Open Settings
+            </button>
+          </div>
         )}
         {messages.length > 0 ? (
-          <Transcript messages={messages} onRetry={() => void retry()} canRetry={canRetry} />
+          <Transcript
+            messages={messages}
+            onRetry={() => void retry(null)}
+            canRetry={canRetry}
+            escalation={
+              escalation
+                ? {
+                    label: escalationLabel,
+                    run: () => void retry(escalation),
+                  }
+                : null
+            }
+            onOpenSettings={onOpenSettings}
+          />
         ) : (
           <div className="transcript transcript-empty">
-            {blockedReason === null && model && (
+            {blockedReason === null && choice?.provider === "ollama" && (
               <p className="hint">
-                Replies come from {model}, running on this PC through Ollama. Nothing you write here leaves this
-                computer.
+                Replies come from {choice.model}, running on this PC through Ollama. Nothing you write here leaves
+                this computer.
+              </p>
+            )}
+            {blockedReason === null && choice?.provider === "anthropic" && (
+              <p className="hint">
+                Replies come from {cloudLabel}, at Anthropic, outside this PC. Before each message OMNIA shows exactly
+                what would be sent and what it may cost, and sends nothing until you allow it.
               </p>
             )}
           </div>
@@ -356,6 +422,11 @@ export function ChatSection({ ollama, defaultModel, onModelUsed, focusOnMount }:
       </section>
     </div>
   );
+}
+
+function cloudBlockedReason(status: CloudCheck["status"]): string | null {
+  if (status === null) return "Checking cloud models…";
+  return status.available ? null : (status.unavailableReason ?? "Cloud models are not available.");
 }
 
 function sendBlockedReason(status: OllamaStatus | null, model: string | null): string | null {

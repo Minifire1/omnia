@@ -14,8 +14,8 @@ React UI, and the UI reaches the Rust core only through a small, versioned comma
 apps/desktop/            React + TypeScript UI (Vite)
 apps/desktop/src-tauri/  omnia-app      Surface   Tauri shell, window, startup wiring
 crates/api/              omnia-api      Surface   Versioned commands and their types (TypeScript generated)
-crates/chat/             omnia-chat     Domain    Conversations: titles, history, one reply at a time, stop, retry
-crates/ai/               omnia-ai       Engine    Model providers; M1 has the Ollama client (streaming)
+crates/chat/             omnia-chat     Domain    Conversations, the model router, consent-bound cloud replies, the spending cap
+crates/ai/               omnia-ai       Engine    Model providers: Ollama (M1) and Anthropic (M3); provider keys
 crates/security/         omnia-security Platform  authorize(), permission tiers, grants, the hash-chained audit log
 crates/store/            omnia-store    Platform  The only SQLite connection, migrations, settings, chat, grant and audit rows
 crates/kernel/           omnia-kernel   Foundation Data folder, logging with redaction, the outbound HTTP client
@@ -51,12 +51,17 @@ Dependencies point downward only: Surface → Domain → Engine → Platform →
   makes it the single writer. Other crates use its methods.
 - **The kernel knows no domain types.** It owns the data folder, logging and the single outbound
   HTTP client, `Egress`.
-- **Nothing leaves this PC in M1.** `Egress` refuses any host other than `127.0.0.0/8`, `::1` and
-  `localhost` before connecting, pins `localhost` to `127.0.0.1`, ignores system proxies and never
-  follows redirects. The Ollama address in Settings is checked the same way when it is saved.
-  `crates/kernel/src/egress.rs` and `crates/ai/tests/ollama.rs` test this.
-- **Message text is never logged.** Chat logs carry ids, model names, statuses, error codes and
-  timings only. The end-to-end suite plants text in a chat and checks the log files for it.
+- **Only this PC and api.anthropic.com.** `Egress` refuses any host other than `127.0.0.0/8`,
+  `::1`, `localhost` and, since M3, `api.anthropic.com` over HTTPS on the default port, before
+  connecting. It pins `localhost` to `127.0.0.1`, ignores system proxies and never follows
+  redirects. The Ollama address in Settings is checked the same way when it is saved. Content
+  only goes to Anthropic in a request the user approved byte for byte (see Cloud models below).
+  `crates/kernel/src/egress.rs`, `crates/ai/tests/ollama.rs` and `crates/ai/tests/anthropic.rs`
+  test this.
+- **Message text is never logged, nor are keys.** Chat logs carry ids, model names, statuses,
+  error codes, token counts and timings only. A provider key is registered with the log redactor
+  as soon as it is read. The end-to-end suite plants text and a key and checks the log files and
+  the database for them.
 - **Types that cross into the UI derive `ts_rs::TS`.** `cargo test` writes them to
   `apps/desktop/src/api/bindings/`; CI fails if the committed copy is stale. Do not edit those
   files by hand. Bump `API_VERSION` in `crates/api` on any breaking change.
@@ -82,10 +87,16 @@ Dependencies point downward only: Surface → Domain → Engine → Platform →
 | `logs/`                 | Rotating log files, secrets redacted             |
 | `exports/`              | Files the user exported (audit log CSV); never overwritten |
 
-Tables (schema 3): `settings` (key/value: `ui.theme`, `ollama.url`, `chat.default_model`),
-`conversations` and `messages`; since M2 `grants`, `audit_log` and `audit_head`. Ids are UUIDv7
-text so records keep a stable identity when sync arrives. Deleting a conversation deletes its
-messages (foreign key cascade).
+Tables (schema 4): `settings` (key/value: `ui.theme`, `ollama.url`, `chat.default_model`,
+`cloud.monthly_cap_cents`), `conversations` (with `provider` and `model`) and `messages` (with the
+`provider` and `route_reason` of each reply); since M2 `grants`, `audit_log` and `audit_head`;
+since M3 `cloud_usage`, one row per cloud request with tokens and cost in billionths of a dollar.
+Ids are UUIDv7 text so records keep a stable identity when sync arrives. Deleting a conversation
+deletes its messages (foreign key cascade) but not its `cloud_usage` rows, so deleting a
+conversation never hides what was spent.
+
+The Anthropic API key is not in the data folder: it is in Windows Credential Manager under
+`OMNIA` / `anthropic` (decided for V1; the vault replaces it in V2).
 
 Schema version is SQLite's `user_version`. Migrations live in `crates/store/src/migrations.rs`;
 never edit a released migration, add a new one.
@@ -191,6 +202,63 @@ device key (decision T1).
 **Coverage check.** `apps/desktop/src-tauri/tests/authorize_coverage.rs` reads the command list
 from `build.rs`. Every command must be classified, and every command that writes settings, sends
 to a provider, deletes or writes a file is run and must leave an audit row.
+
+## Cloud models (M3)
+
+One cloud provider, Anthropic, called over its Messages API with streaming. The pieces:
+
+- **Router** (`crates/chat/src/router.rs`), rules only: the conversation's own model choice, and
+  for a new conversation the last local model used. A cloud model is used only when the user
+  picked it for the conversation, or approved it once with "Try with Claude" after a local reply
+  failed (the conversation stays local). Without a key, while api.anthropic.com does not answer,
+  or with the month's cap used up, cloud models are not offered and the reason is shown; local
+  models keep working. Every reply stores a one-line reason, such as
+  "Local: qwen3:8b, chosen for this conversation", shown under it.
+- **Consent, bound to the bytes.** `send_message` to a cloud model builds the exact request body
+  (`omnia_ai::anthropic::prepare`, deterministic) and its BLAKE3 digest without saving or sending
+  anything. If the worst case fits under the cap, `authorize()` raises a critical
+  `provider.send` question bound to that digest, and the error carries a `CloudConsent` with the
+  full body, every message (each can be left out: "Edit"), the estimated tokens and the cost
+  range. Allowing once and calling again rebuilds the same bytes, the approval matches the
+  digest, and `omnia-chat` refuses any permit bound to anything else. The Anthropic client checks
+  the digest once more right before connecting and sends that body unchanged. A changed
+  conversation or another message is another digest, so it asks again. The question, the
+  approval, an edit (recorded as a denial, "changed before sending") and a denial all leave
+  audit rows.
+- **Spending cap.** The month is the PC's local calendar month. A request goes ahead only if its
+  worst case (the prompt plus the longest reply it may ask for, 16,000 tokens) fits in what is
+  left, counting the worst case of replies still running; an estimate equal to what is left is
+  allowed. This is checked before the question is shown, and again atomically when the reply
+  starts. Nothing on the consent screen can bypass it. Lowering the cap is an ordinary settings
+  change; raising it (from zero too) is a critical `spend_cap.raise`, bound to the new amount.
+- **Usage.** When a cloud reply ends its tokens and cost go into `cloud_usage`: the provider's own
+  counts, or for a reply cut off midway OMNIA's generous estimate, marked as such. Prices are a
+  table in `crates/ai/src/anthropic.rs` with the date they were checked.
+- **Keys.** Saved from Settings into Windows Credential Manager (`credential.write`, audited),
+  read only right before a request or a key test (`provider.check`), and never returned by any
+  command. While a key is saved, a HEAD request to api.anthropic.com tells whether this PC is
+  online; it carries no key and no content.
+
+| Action             | Subject `user` | Subject `assistant` |
+| ------------------ | -------------- | ------------------- |
+| `credential.write` | ordinary       | forbidden           |
+| `provider.check`   | ordinary       | sensitive           |
+| `spend_cap.raise`  | critical       | forbidden           |
+
+## Choices made in M3
+
+- **Raw HTTP, not an SDK.** There is no official Anthropic SDK for Rust. The client is a small
+  module on top of `Egress` (reqwest with Windows' own TLS), so every byte it sends is the
+  approved body.
+- **No server-side model fallback.** The consent screen names one model and its price, so a
+  request is never silently answered by another model.
+- **A local token estimate.** The exact count needs Anthropic's token-counting endpoint, which
+  would send the text before consent. OMNIA estimates on the high side instead (two bytes per
+  token) and shows it as an estimate.
+- **No cloud spending until a cap is set.** The cap starts at zero, so a saved key alone cannot
+  spend money.
+- **Keys through `keyring` 3** with the Windows Credential Manager backend only. Other systems
+  store nothing, and cloud models are simply not offered there.
 
 ## Choices made in M2
 

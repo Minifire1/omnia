@@ -48,6 +48,10 @@ pub struct ApprovalRequest {
     pub summary: String,
     /// The allowed answers, each with its button label, safest first.
     pub choices: Vec<ApprovalChoice>,
+    /// For a cloud request: everything that would be sent, and its cost.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub consent: Option<Box<crate::CloudConsent>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -63,8 +67,13 @@ pub struct ApprovalChoice {
 #[serde(tag = "decision", rename_all = "snake_case")]
 #[ts(export)]
 pub enum ApprovalAnswer {
-    Allow { scope: Scope },
+    Allow {
+        scope: Scope,
+    },
     Deny,
+    /// The user is changing the request (such as leaving messages out of a
+    /// cloud request). Closes this request; the changed one asks again.
+    Edit,
 }
 
 /// A standing permission, listed in Settings where it can be revoked.
@@ -100,7 +109,7 @@ pub struct AuditEntry {
     pub action: String,
     pub resource: String,
     pub conversation: Option<String>,
-    /// `allow` or `deny`.
+    /// `allow`, `deny`, or `ask` (an approval was requested).
     pub decision: String,
     pub reason: String,
     pub hash: String,
@@ -200,6 +209,7 @@ impl From<ApprovalAnswer> for security::Answer {
         match a {
             ApprovalAnswer::Allow { scope } => Self::Allow(scope.into()),
             ApprovalAnswer::Deny => Self::Deny,
+            ApprovalAnswer::Edit => Self::Edit,
         }
     }
 }
@@ -220,6 +230,7 @@ impl From<&security::ApprovalRequest> for ApprovalRequest {
             tier: r.tier.into(),
             summary: r.summary.clone(),
             choices,
+            consent: None,
         }
     }
 }

@@ -4,4 +4,4 @@
  * Stable, machine-readable error kinds. The UI branches on these, never on
  * the message text.
  */
-export type ErrorCode = "schema_too_new" | "data_folder" | "storage" | "not_found" | "invalid_input" | "busy" | "not_local" | "approval_required" | "not_allowed";
+export type ErrorCode = "schema_too_new" | "data_folder" | "storage" | "not_found" | "invalid_input" | "busy" | "not_local" | "approval_required" | "not_allowed" | "cloud_unavailable" | "spend_cap" | "credentials";

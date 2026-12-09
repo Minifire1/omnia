@@ -73,11 +73,22 @@ pub struct Request {
     /// A sentence for the approval prompt. It may contain user content (a
     /// conversation title), so it is shown but never logged or recorded.
     pub summary: String,
+    /// Also record the question itself, not only the answer. Used for cloud
+    /// requests, so the log shows every proposal to send data off the PC.
+    pub record_ask: bool,
 }
 
 impl Request {
     pub fn new(subject: Subject, action: Action, resource: impl Into<String>) -> Self {
-        Self { subject, action, resource: resource.into(), conversation: None, binding: None, summary: String::new() }
+        Self {
+            subject,
+            action,
+            resource: resource.into(),
+            conversation: None,
+            binding: None,
+            summary: String::new(),
+            record_ask: false,
+        }
     }
     pub fn in_conversation(mut self, conversation: impl Into<String>) -> Self {
         self.conversation = Some(conversation.into());
@@ -89,6 +100,10 @@ impl Request {
     }
     pub fn summary(mut self, summary: impl Into<String>) -> Self {
         self.summary = summary.into();
+        self
+    }
+    pub fn recording_ask(mut self) -> Self {
+        self.record_ask = true;
         self
     }
 }
@@ -114,6 +129,10 @@ pub struct ApprovalRequest {
 pub enum Answer {
     Allow(Scope),
     Deny,
+    /// The user changed what the request would do (for example dropped a
+    /// message from a cloud payload). This request is closed like a denial;
+    /// the changed action asks again with its own binding.
+    Edit,
 }
 
 /// Proof that one action was authorized and recorded. Only this crate can
@@ -122,6 +141,8 @@ pub enum Answer {
 pub struct Permit {
     action: Action,
     resource: String,
+    /// The digest the approval was given for, if the request was bound.
+    binding: Option<String>,
     /// The audit row that records the decision.
     audit_seq: i64,
 }
@@ -135,6 +156,11 @@ impl Permit {
     }
     pub fn audit_seq(&self) -> i64 {
         self.audit_seq
+    }
+    /// The exact payload digest this permit was given for, if any. A
+    /// provider sends only bytes that hash to it.
+    pub fn binding(&self) -> Option<&str> {
+        self.binding.as_deref()
     }
     /// True if this permit is for exactly this action on this resource.
     pub fn covers(&self, action: Action, resource: &str) -> bool {
@@ -219,6 +245,18 @@ impl Security {
             binding: request.binding,
             created_at_ms: now,
         };
+        if request.record_ask {
+            let asked = Request {
+                subject: approval.subject,
+                action: approval.action,
+                resource: approval.resource.clone(),
+                conversation: approval.conversation.clone(),
+                binding: None,
+                summary: String::new(),
+                record_ask: true,
+            };
+            self.record(&asked, "ask", "approval requested", now)?;
+        }
         let mut pending = lock(&self.pending);
         pending.retain(|_, r| now - r.created_at_ms < REQUEST_TTL_MS);
         pending.insert(approval.id.clone(), approval.clone());
@@ -242,10 +280,15 @@ impl Security {
             conversation: request.conversation.clone(),
             binding: request.binding.clone(),
             summary: String::new(),
+            record_ask: false,
         };
         let scope = match answer {
             Answer::Deny => {
                 self.record(&as_request, "deny", "denied by user", now)?;
+                return Ok(None);
+            }
+            Answer::Edit => {
+                self.record(&as_request, "deny", "changed before sending", now)?;
                 return Ok(None);
             }
             Answer::Allow(scope) => scope,
@@ -352,7 +395,12 @@ impl Security {
 
     fn permit(&self, request: &Request, reason: &str, now: i64) -> Result<Permit, SecurityError> {
         let row = self.record(request, "allow", reason, now)?;
-        Ok(Permit { action: request.action, resource: request.resource.clone(), audit_seq: row.seq })
+        Ok(Permit {
+            action: request.action,
+            resource: request.resource.clone(),
+            binding: request.binding.clone(),
+            audit_seq: row.seq,
+        })
     }
 
     fn record(&self, request: &Request, decision: &str, reason: &str, now: i64) -> Result<AuditRow, SecurityError> {

@@ -10,6 +10,6 @@ export type AuditEntry = { seq: number,
  */
 at: string, subject: string, action: string, resource: string, conversation: string | null, 
 /**
- * `allow` or `deny`.
+ * `allow`, `deny`, or `ask` (an approval was requested).
  */
 decision: string, reason: string, hash: string, };

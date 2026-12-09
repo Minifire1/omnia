@@ -40,12 +40,24 @@ pub struct ModelInfo {
     pub quantization: Option<String>,
 }
 
-/// Figures Ollama reports when a reply finishes.
+/// Figures a provider reports when a reply finishes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReplyStats {
     pub done_reason: Option<String>,
+    /// Tokens generated.
     pub eval_count: Option<u64>,
     pub eval_duration_ms: Option<u64>,
+    /// What a cloud provider counted for billing.
+    pub usage: Option<TokenUsage>,
+}
+
+/// Tokens a cloud request used, as the provider counts them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TokenUsage {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
 }
 
 /// One piece of a streamed reply.
@@ -340,6 +352,7 @@ impl ReplyStream {
                 done_reason: parsed.done_reason,
                 eval_count: parsed.eval_count,
                 eval_duration_ms: parsed.eval_duration.map(|ns| ns / 1_000_000),
+                usage: None,
             }));
         }
         Ok(())

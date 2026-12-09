@@ -10,5 +10,5 @@ mod egress;
 mod logging;
 
 pub use data_dir::{DATA_DIR_ENV, DataDir, DataDirError};
-pub use egress::{Egress, EgressError, Url, parse_local_url};
-pub use logging::{LogGuard, LoggingError, Redactor, init_logging};
+pub use egress::{CLOUD_HOSTS, Egress, EgressError, Url, parse_local_url};
+pub use logging::{LogGuard, LoggingError, Redactor, init_logging, register_secret};

@@ -55,12 +55,13 @@ async function waitFor(check, timeoutMs, what) {
 
 /**
  * Starts OMNIA. `dataDir` sets OMNIA_DATA_DIR; pass null to use the real
- * default location. Returns the page plus the time until the sidebar showed.
+ * default location. `extraEnv` adds variables, such as the fake Anthropic
+ * API's address. Returns the page plus the time until the sidebar showed.
  */
-export async function launch(dataDir) {
+export async function launch(dataDir, extraEnv = {}) {
   if (!EXE) throw new Error("set OMNIA_E2E_EXE to the omnia.exe to test");
   const port = await freePort();
-  const env = { ...process.env, OMNIA_E2E_DEVTOOLS_PORT: String(port) };
+  const env = { ...process.env, ...extraEnv, OMNIA_E2E_DEVTOOLS_PORT: String(port) };
   if (dataDir === null) delete env.OMNIA_DATA_DIR;
   else env.OMNIA_DATA_DIR = dataDir;
 

@@ -420,3 +420,55 @@ mod model {
         }
     }
 }
+
+fn cloud_send(binding: &str) -> Request {
+    Request::new(Subject::User, Action::ProviderSend, "anthropic")
+        .in_conversation("c1")
+        .bound_to(binding)
+        .recording_ask()
+        .summary("Send 2 messages to claude-opus-5-5")
+}
+
+#[test]
+fn a_cloud_send_records_the_question_and_its_permit_carries_the_payload_digest() {
+    let f = fixture();
+    let request = f.ask(cloud_send("hash-a"));
+    assert_eq!(request.tier, Tier::Critical);
+    assert_eq!(request.choices, [Scope::Once]);
+    assert_eq!(f.last(), ("provider.send".into(), "anthropic".into(), "ask".into(), "approval requested".into()));
+
+    f.security.answer(&request.id, Answer::Allow(Scope::Once)).unwrap();
+    // A different payload is not covered by the approval of this one.
+    f.ask(cloud_send("hash-b"));
+    let permit = f.security.authorize(cloud_send("hash-a")).unwrap();
+    assert_eq!(permit.binding(), Some("hash-a"));
+    assert_eq!(f.last().2, "allow");
+    // Used up: the next message asks again.
+    f.ask(cloud_send("hash-a"));
+}
+
+#[test]
+fn editing_a_request_closes_it_and_is_recorded() {
+    let f = fixture();
+    let request = f.ask(cloud_send("hash-a"));
+    assert_eq!(f.security.answer(&request.id, Answer::Edit).unwrap(), None);
+    assert_eq!(f.last(), ("provider.send".into(), "anthropic".into(), "deny".into(), "changed before sending".into()));
+    assert!(matches!(f.security.answer(&request.id, Answer::Allow(Scope::Once)), Err(SecurityError::UnknownRequest)));
+    f.ask(cloud_send("hash-a"));
+}
+
+#[test]
+fn raising_the_spending_cap_is_critical_and_the_assistant_can_never_do_it() {
+    let f = fixture();
+    let raise = || Request::new(Subject::User, Action::SpendCapRaise, "cloud.monthly_cap").bound_to("2000");
+    let request = f.ask(raise());
+    assert_eq!(request.choices, [Scope::Once]);
+    assert!(matches!(
+        f.security.answer(&request.id, Answer::Allow(Scope::Always)),
+        Err(SecurityError::ScopeNotOffered)
+    ));
+    let forbidden = f.security.authorize(Request::new(Subject::Assistant, Action::SpendCapRaise, "cloud.monthly_cap"));
+    assert!(matches!(forbidden, Err(SecurityError::Forbidden { .. })));
+    let forbidden = f.security.authorize(Request::new(Subject::Assistant, Action::CredentialWrite, "anthropic"));
+    assert!(matches!(forbidden, Err(SecurityError::Forbidden { .. })));
+}

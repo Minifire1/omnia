@@ -9,6 +9,7 @@ import { SECTIONS, type SectionId } from "./shell/sections";
 import { Sidebar } from "./shell/Sidebar";
 import { StartupError } from "./shell/StartupError";
 import { StatusBar } from "./shell/StatusBar";
+import { useCloudStatus } from "./shell/cloud";
 import { useOllamaStatus } from "./shell/ollama";
 import { useAppliedTheme } from "./shell/theme";
 
@@ -40,6 +41,7 @@ export function App() {
   const prefs = boot.state === "ready" ? boot.prefs : undefined;
   useAppliedTheme(prefs?.theme);
   const ollama = useOllamaStatus(boot.state === "ready", prefs?.ollamaUrl);
+  const cloud = useCloudStatus(boot.state === "ready");
 
   const setPrefs = useCallback((next: Preferences) => {
     setBoot((current) => (current.state === "ready" ? { ...current, prefs: next } : current));
@@ -87,9 +89,13 @@ export function App() {
             <ChatSection
               key="chat"
               ollama={ollama}
+              cloud={cloud}
               defaultModel={boot.prefs.defaultModel}
               onModelUsed={(model) => {
                 setPrefs({ ...boot.prefs, defaultModel: model });
+              }}
+              onOpenSettings={() => {
+                select("settings", false);
               }}
               focusOnMount={focusHeading}
             />
@@ -103,11 +109,12 @@ export function App() {
               onPreferencesSaved={setPrefs}
               onChainChecked={setChain}
               ollama={ollama}
+              cloud={cloud}
               focusOnMount={focusHeading}
             />
           )}
         </main>
-        <StatusBar info={boot.state === "ready" ? boot.info : undefined} ollama={ollama.status} />
+        <StatusBar info={boot.state === "ready" ? boot.info : undefined} ollama={ollama.status} cloud={cloud.status} />
       </div>
     </ApprovalProvider>
   );

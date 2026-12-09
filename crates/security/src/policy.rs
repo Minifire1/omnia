@@ -25,6 +25,14 @@ pub enum Action {
     DataExport,
     /// Withdraw a standing grant. Resource: the grant id.
     PermissionRevoke,
+    /// Save or remove a provider credential. Resource: the provider id.
+    CredentialWrite,
+    /// Ask a cloud provider whether a credential works. Sends the
+    /// credential, never user content. Resource: the provider id.
+    ProviderCheck,
+    /// Raise the monthly spending cap. Resource: the cap's setting key.
+    /// Lowering it is an ordinary settings write.
+    SpendCapRaise,
 }
 
 /// How much confirmation an action needs.
@@ -65,17 +73,18 @@ pub fn rule(subject: Subject, action: Action, resource: &str) -> Rule {
     let provider_tier = || if LOCAL_PROVIDERS.contains(&resource) { Tier::Ordinary } else { Tier::Critical };
     match subject {
         Subject::User => Rule::Tier(match action {
-            SettingsWrite | PermissionRevoke => Tier::Ordinary,
+            SettingsWrite | PermissionRevoke | CredentialWrite | ProviderCheck => Tier::Ordinary,
             ProviderSend => provider_tier(),
             ConversationDelete | DataExport => Tier::Sensitive,
+            SpendCapRaise => Tier::Critical,
         }),
         Subject::Assistant => match action {
             // An agent can never change its own access or the settings that
-            // bound it (spend cap, permissions, where data goes).
-            SettingsWrite | PermissionRevoke => Rule::Forbidden,
+            // bound it (spend cap, permissions, credentials, where data goes).
+            SettingsWrite | PermissionRevoke | CredentialWrite | SpendCapRaise => Rule::Forbidden,
             // Nothing the assistant does is ordinary: it always asks first.
             ProviderSend => Rule::Tier(provider_tier().max(Tier::Sensitive)),
-            ConversationDelete | DataExport => Rule::Tier(Tier::Sensitive),
+            ConversationDelete | DataExport | ProviderCheck => Rule::Tier(Tier::Sensitive),
         },
     }
 }
@@ -116,8 +125,16 @@ impl Subject {
 }
 
 impl Action {
-    pub const ALL: [Action; 5] =
-        [Self::SettingsWrite, Self::ProviderSend, Self::ConversationDelete, Self::DataExport, Self::PermissionRevoke];
+    pub const ALL: [Action; 8] = [
+        Self::SettingsWrite,
+        Self::ProviderSend,
+        Self::ConversationDelete,
+        Self::DataExport,
+        Self::PermissionRevoke,
+        Self::CredentialWrite,
+        Self::ProviderCheck,
+        Self::SpendCapRaise,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -126,6 +143,9 @@ impl Action {
             Self::ConversationDelete => "conversation.delete",
             Self::DataExport => "data.export",
             Self::PermissionRevoke => "permission.revoke",
+            Self::CredentialWrite => "credential.write",
+            Self::ProviderCheck => "provider.check",
+            Self::SpendCapRaise => "spend_cap.raise",
         }
     }
     pub fn parse(s: &str) -> Option<Self> {
@@ -139,6 +159,9 @@ impl Action {
             Self::ConversationDelete => "Delete conversations",
             Self::DataExport => "Export data",
             Self::PermissionRevoke => "Revoke permissions",
+            Self::CredentialWrite => "Change provider keys",
+            Self::ProviderCheck => "Check provider keys",
+            Self::SpendCapRaise => "Raise the spending cap",
         }
     }
 }
@@ -187,6 +210,13 @@ mod tests {
         assert_eq!(t(Assistant, ProviderSend, "ollama"), Rule::Tier(Tier::Sensitive));
         assert_eq!(t(Assistant, ProviderSend, "anthropic"), Rule::Tier(Tier::Critical));
         assert_eq!(t(Assistant, ConversationDelete, "c1"), Rule::Tier(Tier::Sensitive));
+
+        assert_eq!(t(User, CredentialWrite, "anthropic"), Rule::Tier(Tier::Ordinary));
+        assert_eq!(t(User, ProviderCheck, "anthropic"), Rule::Tier(Tier::Ordinary));
+        assert_eq!(t(User, SpendCapRaise, "cloud.monthly_cap"), Rule::Tier(Tier::Critical));
+        assert_eq!(t(Assistant, CredentialWrite, "anthropic"), Rule::Forbidden);
+        assert_eq!(t(Assistant, SpendCapRaise, "cloud.monthly_cap"), Rule::Forbidden);
+        assert_eq!(t(Assistant, ProviderCheck, "anthropic"), Rule::Tier(Tier::Sensitive));
     }
 
     #[test]

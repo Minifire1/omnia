@@ -1,11 +1,13 @@
 import { useEffect, useId, useRef, useState } from "react";
 
-import type { ApprovalAnswer, ApprovalRequest } from "../api/client";
+import type { ApprovalRequest } from "../api/client";
+import type { DialogAnswer } from "./ApprovalProvider";
+import { CloudConsentView } from "./CloudConsent";
 import { actionTitle, subjectLabel } from "./describe";
 
 interface Props {
   request: ApprovalRequest;
-  onAnswer: (answer: ApprovalAnswer) => void;
+  onAnswer: (answer: DialogAnswer) => void;
 }
 
 const TIER_LABEL = {
@@ -24,6 +26,12 @@ export function ApprovalDialog({ request, onAnswer }: Props) {
   const [answered, setAnswered] = useState(false);
   const titleId = useId();
   const summaryId = useId();
+  const consent = request.consent;
+  // Messages the user unticked on a cloud consent screen.
+  const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set(consent?.exclude ?? []));
+  const edited =
+    consent !== undefined &&
+    (excluded.size !== consent.exclude.length || consent.exclude.some((id) => !excluded.has(id)));
 
   useEffect(() => {
     const dialog = ref.current;
@@ -35,7 +43,7 @@ export function ApprovalDialog({ request, onAnswer }: Props) {
     };
   }, []);
 
-  function answer(value: ApprovalAnswer) {
+  function answer(value: DialogAnswer) {
     if (answered) return;
     setAnswered(true);
     onAnswer(value);
@@ -44,7 +52,7 @@ export function ApprovalDialog({ request, onAnswer }: Props) {
   return (
     <dialog
       ref={ref}
-      className="approval"
+      className={consent ? "approval approval-consent" : "approval"}
       data-tier={request.tier}
       aria-labelledby={titleId}
       aria-describedby={summaryId}
@@ -59,18 +67,36 @@ export function ApprovalDialog({ request, onAnswer }: Props) {
         <span>Requested by {subjectLabel(request.subject).toLowerCase()}</span>
       </p>
       <h2 id={titleId} className="approval-title">
-        {actionTitle(request.action)}
+        {consent ? `Send to ${consent.modelLabel}?` : actionTitle(request.action)}
       </h2>
       <p id={summaryId} className="approval-summary">
-        {request.summary}
+        {consent
+          ? `This goes to ${consent.providerLabel}, outside this PC. Nothing is sent until you allow it, and allowing covers this one request only.`
+          : request.summary}
       </p>
-      <dl className="facts approval-facts">
-        <dt>Action</dt>
-        <dd>{request.action}</dd>
-        <dt>Resource</dt>
-        <dd>{request.resource}</dd>
-      </dl>
-      {request.tier === "critical" && (
+      {consent ? (
+        <CloudConsentView
+          consent={consent}
+          excluded={excluded}
+          onToggle={(id) => {
+            setExcluded((prev) => {
+              const next = new Set(prev);
+              if (next.has(id)) next.delete(id);
+              else next.add(id);
+              return next;
+            });
+          }}
+          edited={edited}
+        />
+      ) : (
+        <dl className="facts approval-facts">
+          <dt>Action</dt>
+          <dd>{request.action}</dd>
+          <dt>Resource</dt>
+          <dd>{request.resource}</dd>
+        </dl>
+      )}
+      {request.tier === "critical" && !consent && (
         <p className="hint">Critical actions are approved one at a time and can never be allowed for good.</p>
       )}
       <div className="approval-actions">
@@ -85,12 +111,25 @@ export function ApprovalDialog({ request, onAnswer }: Props) {
         >
           Deny
         </button>
+        {consent && (
+          <button
+            type="button"
+            className="button"
+            disabled={answered || !edited}
+            onClick={() => {
+              answer({ decision: "edit", exclude: [...excluded] });
+            }}
+          >
+            Update request
+          </button>
+        )}
         {request.choices.map((choice) => (
           <button
             key={choice.scope}
             type="button"
             className={choice.scope === "once" ? "button button-primary" : "button"}
-            disabled={answered}
+            // Only the request shown can be allowed: after an edit, update it first.
+            disabled={answered || edited}
             onClick={() => {
               answer({ decision: "allow", scope: choice.scope });
             }}

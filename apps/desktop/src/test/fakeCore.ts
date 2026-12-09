@@ -18,17 +18,20 @@ import type {
   AuditEntry,
   AuditFilter,
   ChatEvent,
+  CloudConsent,
+  CloudStatus,
   Grant,
   Conversation,
   Message,
   OllamaStatus,
   ThemePreference,
+  UsageEntry,
 } from "../api/client";
 
 export const INFO: AppInfo = {
-  apiVersion: 3,
-  appVersion: "0.3.1",
-  schemaVersion: 3,
+  apiVersion: 4,
+  appVersion: "0.4.0",
+  schemaVersion: 4,
   dataDir: "C:\\Users\\test\\AppData\\Local\\OMNIA",
   logsDir: "C:\\Users\\test\\AppData\\Local\\OMNIA\\logs",
   auditChain: { intact: true, rows: 0, problem: null, problemSeq: null, checkedAt: "2026-12-08T17:00:00.000Z" },
@@ -71,7 +74,19 @@ interface Options {
   auditChain?: AuditChain;
   /** Standing grants that exist at startup. */
   grants?: Grant[];
+  /** Cloud setup at startup: a saved key and a cap in cents. */
+  cloud?: { keySaved?: boolean; capCents?: number; online?: boolean };
 }
+
+export const TEST_KEY = "sk-ant-test-0123456789abcdef";
+/** The fake's cost of every cloud reply, and its worst-case estimate. */
+export const CLOUD_COST_NANO = 8_400_000;
+export const CLOUD_WORST_NANO = 200_000_000;
+const CLOUD_MODELS = [
+  { id: "claude-opus-5-5", label: "Claude Opus 5.5", inputUsdPerMtok: 4, outputUsdPerMtok: 20 },
+  { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", inputUsdPerMtok: 2, outputUsdPerMtok: 10 },
+  { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", inputUsdPerMtok: 0.1, outputUsdPerMtok: 0.5 },
+];
 
 /** Choice labels as crates/api writes them. */
 const ALWAYS_LABEL: Record<string, string> = {
@@ -92,6 +107,9 @@ export function message(partial: Partial<Message> & Pick<Message, "conversationI
     id: nextId(),
     thinking: null,
     model: partial.role === "assistant" ? "qwen3:8b" : null,
+    provider: partial.role === "assistant" ? "ollama" : null,
+    routeReason: null,
+    usage: null,
     status: "complete",
     errorCode: null,
     errorMessage: null,
@@ -123,7 +141,7 @@ export function fakeCore(options: Options = {}) {
   const pending = new Map<string, ApprovalRequest>();
   const once = new Set<string>();
   const audit: AuditEntry[] = [];
-  const record = (action: string, resource: string, decision: "allow" | "deny", reason: string) => {
+  const record = (action: string, resource: string, decision: "allow" | "deny" | "ask", reason: string) => {
     audit.push({
       seq: audit.length + 1,
       at: now(),
@@ -169,17 +187,133 @@ export function fakeCore(options: Options = {}) {
     } satisfies ApiError;
   };
 
+  // ---- Cloud models, as crates/api decides them ----
+  let keySaved = options.cloud?.keySaved ?? false;
+  let capCents = options.cloud?.capCents ?? 0;
+  const online = options.cloud?.online ?? true;
+  let spentNano = 0;
+  const usage: UsageEntry[] = [];
+  /** Bodies the user allowed once, consumed by the next matching send. */
+  const approvedBodies = new Set<string>();
+  const sentBodies: string[] = [];
+  const budget = () => ({
+    capCents,
+    spentNanoUsd: spentNano,
+    reservedNanoUsd: 0,
+    leftNanoUsd: Math.max(0, capCents * 1e7 - spentNano),
+    monthStart: "2026-12-01T00:00:00.000Z",
+    resetsAt: "2027-01-01T00:00:00.000Z",
+  });
+  const cloudStatus = (): CloudStatus => {
+    const reason = !keySaved
+      ? "Add an Anthropic API key in Settings to use Claude. Local models still work."
+      : !online
+        ? "This PC seems to be offline, so Claude cannot be reached. Local models still work."
+        : capCents === 0
+          ? "No monthly spending cap is set for cloud models, so nothing can be sent to Claude yet. Set a cap in Settings."
+          : budget().leftNanoUsd === 0
+            ? "This month's spending cap for cloud models is used up. Raise it in Settings, or use a local model."
+            : null;
+    return {
+      provider: "anthropic",
+      keySaved,
+      online: keySaved ? online : null,
+      available: reason === null,
+      unavailableReason: reason,
+      models: CLOUD_MODELS,
+      escalationModel: "claude-opus-5-5",
+      pricesAsOf: "2026-12-09",
+      budget: budget(),
+    };
+  };
+  /** The consent gate: refuses over the cap, else asks about these exact bytes once. */
+  const consentGate = (
+    conversation: Conversation | null,
+    model: string,
+    text: string | null,
+    exclude: string[],
+    reason: string,
+  ) => {
+    const status = cloudStatus();
+    if (!status.available) fail(capCents === 0 ? "spend_cap" : "cloud_unavailable", status.unavailableReason ?? "");
+    if (CLOUD_WORST_NANO > budget().leftNanoUsd) {
+      fail("spend_cap", `This request could cost up to $0.20, but only ${String(budget().leftNanoUsd / 1e9)} is left.`);
+    }
+    const history = (conversation ? (messages.get(conversation.id) ?? []) : []).filter((m) => m.content.trim());
+    const turns = [
+      ...history.map((m) => ({ id: m.id, role: m.role, text: m.content, included: !exclude.includes(m.id) })),
+      ...(text === null ? [] : [{ id: null, role: "user" as const, text, included: true }]),
+    ];
+    const body = JSON.stringify(
+      { model, messages: turns.filter((t) => t.included).map((t) => ({ role: t.role, content: t.text })) },
+      null,
+      2,
+    );
+    if (approvedBodies.delete(body)) {
+      record("provider.send", "anthropic", "allow", "approved once");
+      return body;
+    }
+    record("provider.send", "anthropic", "ask", "approval requested");
+    const consent: CloudConsent = {
+      provider: "anthropic",
+      providerLabel: "Anthropic",
+      model,
+      modelLabel: CLOUD_MODELS.find((m) => m.id === model)?.label ?? model,
+      endpoint: "https://api.anthropic.com/v1/messages",
+      messages: turns,
+      body,
+      payloadHash: `hash-of-${String(body.length)}`,
+      estimatedInputTokens: Math.ceil(body.length / 2),
+      maxOutputTokens: 16000,
+      costLowNanoUsd: 1_000_000,
+      costHighNanoUsd: CLOUD_WORST_NANO,
+      budget: budget(),
+      routeReason: reason,
+      exclude,
+    };
+    const request: ApprovalRequest = {
+      id: nextId(),
+      subject: "user",
+      action: "provider.send",
+      resource: "anthropic",
+      conversation: conversation?.id ?? null,
+      tier: "critical",
+      summary: "Send this conversation to Anthropic.",
+      choices: [{ scope: "once", label: "Allow once" }],
+      consent,
+    };
+    pending.set(request.id, request);
+    throw { code: "approval_required", message: "This needs your approval first.", approval: request } satisfies ApiError;
+  };
+
   const prefs = () => ({ theme, ollamaUrl, defaultModel });
   const fail = (code: ApiError["code"], msg: string): never => {
     throw { code, message: msg } satisfies ApiError;
   };
 
-  async function reply(conversation: Conversation, user: Message | null, onEvent: Channel<ChatEvent>, model: string) {
+  async function reply(
+    conversation: Conversation,
+    user: Message | null,
+    onEvent: Channel<ChatEvent>,
+    model: string,
+    route: { provider: "ollama" | "anthropic"; reason: string; body?: string | undefined } = {
+      provider: "ollama",
+      reason: `Local: ${model}, chosen for this conversation`,
+    },
+  ) {
     const emit = (event: ChatEvent) => {
       onEvent.onmessage(event);
     };
     const list = messages.get(conversation.id) ?? [];
-    const draft = message({ conversationId: conversation.id, role: "assistant", content: "", model, status: "streaming" });
+    const draft = message({
+      conversationId: conversation.id,
+      role: "assistant",
+      content: "",
+      model,
+      provider: route.provider,
+      routeReason: route.reason,
+      status: "streaming",
+    });
     list.push(draft);
     messages.set(conversation.id, list);
     conversation.updatedAt = now();
@@ -214,6 +348,21 @@ export function fakeCore(options: Options = {}) {
           evalDurationMs: 1000,
         };
       }
+    }
+    if (route.provider === "anthropic" && route.body !== undefined && final.status !== "failed") {
+      sentBodies.push(route.body);
+      spentNano += CLOUD_COST_NANO;
+      final.usage = { inputTokens: 1200, outputTokens: 300, costNanoUsd: CLOUD_COST_NANO, estimated: false };
+      usage.unshift({
+        id: nextId(),
+        at: now(),
+        model,
+        conversationId: conversation.id,
+        inputTokens: 1200,
+        outputTokens: 300,
+        costNanoUsd: CLOUD_COST_NANO,
+        estimated: false,
+      });
     }
     list[list.length - 1] = final;
     return final;
@@ -258,12 +407,24 @@ export function fakeCore(options: Options = {}) {
         if (options.sendError) throw options.sendError;
         const text = String(args.text);
         const model = String(args.model);
+        const provider = args.provider === "anthropic" ? "anthropic" : "ollama";
+        const exclude = (args.exclude as string[] | undefined) ?? [];
         if (!text.trim()) fail("invalid_input", "Write a message first.");
+        const existing = args.conversationId === null ? null : (conversations.get(args.conversationId as string) ?? fail("not_found", "Gone."));
+        if (existing && held.has(existing.id)) fail("busy", "A reply is still being written in this conversation.");
+        const reason =
+          provider === "anthropic"
+            ? `Cloud: ${model}, chosen for this conversation, approved by you`
+            : existing
+              ? `Local: ${model}, chosen for this conversation`
+              : `Local: ${model}, picked for this new conversation`;
+        const body = provider === "anthropic" ? consentGate(existing, model, text, exclude, reason) : undefined;
         let conversation: Conversation;
-        if (args.conversationId === null) {
+        if (existing === null) {
           conversation = {
             id: nextId(),
             title: (text.split("\n")[0] ?? text).trim(),
+            provider,
             model,
             createdAt: now(),
             updatedAt: now(),
@@ -271,20 +432,38 @@ export function fakeCore(options: Options = {}) {
           conversations.set(conversation.id, conversation);
           messages.set(conversation.id, []);
         } else {
-          conversation = conversations.get(args.conversationId as string) ?? fail("not_found", "Gone.");
+          conversation = existing;
           conversation.model = model;
+          conversation.provider = provider;
         }
-        if (held.has(conversation.id)) fail("busy", "A reply is still being written in this conversation.");
-        record("provider.send", "ollama", "allow", "ordinary");
+        if (provider === "ollama") {
+          record("provider.send", "ollama", "allow", "ordinary");
+          defaultModel = model;
+        }
         const user = message({ conversationId: conversation.id, role: "user", content: text });
         messages.get(conversation.id)?.push(user);
-        defaultModel = model;
-        return reply(conversation, user, args.onEvent as Channel<ChatEvent>, model);
+        return reply(conversation, user, args.onEvent as Channel<ChatEvent>, model, { provider, reason, body });
       }
       case "retry_reply": {
         const conversation = conversations.get(String(args.conversationId)) ?? fail("not_found", "Gone.");
+        const provider = (args.provider as string | null) ?? conversation.provider;
+        const model = (args.model as string | null) ?? conversation.model ?? "qwen3:8b";
+        if (provider === "anthropic") {
+          const escalation = provider !== conversation.provider;
+          const reason = `Cloud: ${model}, ${escalation ? "proposed after the local reply failed" : "chosen for this conversation"}, approved by you`;
+          const list = messages.get(conversation.id) ?? [];
+          const failed = list.pop();
+          let body: string;
+          try {
+            body = consentGate(conversation, model, null, (args.exclude as string[] | undefined) ?? [], reason);
+          } finally {
+            if (failed) list.push(failed);
+          }
+          list.pop();
+          return reply(conversation, null, args.onEvent as Channel<ChatEvent>, model, { provider: "anthropic", reason, body });
+        }
         messages.get(conversation.id)?.pop();
-        return reply(conversation, null, args.onEvent as Channel<ChatEvent>, conversation.model ?? "qwen3:8b");
+        return reply(conversation, null, args.onEvent as Channel<ChatEvent>, model);
       }
       case "stop_reply": {
         const release = held.get(String(args.conversationId));
@@ -301,7 +480,8 @@ export function fakeCore(options: Options = {}) {
       case "set_conversation_model": {
         const conversation = conversations.get(String(args.conversationId)) ?? fail("not_found", "Gone.");
         conversation.model = String(args.model);
-        defaultModel = conversation.model;
+        conversation.provider = String(args.provider);
+        if (conversation.provider === "ollama") defaultModel = conversation.model;
         return { ...conversation };
       }
       case "delete_conversation": {
@@ -323,6 +503,14 @@ export function fakeCore(options: Options = {}) {
         const answer = args.answer as ApprovalAnswer;
         if (answer.decision === "deny") {
           record(request.action, request.resource, "deny", "denied by user");
+          return null;
+        }
+        if (answer.decision === "edit") {
+          record(request.action, request.resource, "deny", "changed before sending");
+          return null;
+        }
+        if (request.consent) {
+          approvedBodies.add(request.consent.body);
           return null;
         }
         if (!request.choices.some((c) => c.scope === answer.scope)) {
@@ -378,6 +566,54 @@ export function fakeCore(options: Options = {}) {
       case "export_audit_log":
         authorize("data.export", "audit_log", "Save the whole audit log as a CSV file in OMNIA's data folder.");
         return { path: `${INFO.dataDir}\\exports\\audit-log.csv`, rows: audit.length };
+      case "cloud_status":
+        return cloudStatus();
+      case "save_anthropic_key": {
+        const key = String(args.key).trim();
+        if (!key.startsWith("sk-ant-") || key.length < 20) {
+          fail("invalid_input", "That does not look like an Anthropic API key. Keys start with sk-ant- and contain no spaces.");
+        }
+        keySaved = true;
+        record("credential.write", "anthropic", "allow", "ordinary");
+        return cloudStatus();
+      }
+      case "check_anthropic_key":
+        record("provider.check", "anthropic", "allow", "ordinary");
+        return keySaved
+          ? { ok: true, errorCode: null, message: "Anthropic accepted the key." }
+          : { ok: false, errorCode: "no_key", message: "No key saved." };
+      case "remove_anthropic_key":
+        keySaved = false;
+        record("credential.write", "anthropic", "allow", "ordinary");
+        return cloudStatus();
+      case "set_spend_cap": {
+        const cents = Number(args.cents);
+        if (cents > capCents) {
+          const key = `spend_cap.raise|cloud.monthly_cap|${String(cents)}`;
+          if (!once.delete(key)) {
+            const request: ApprovalRequest = {
+              id: nextId(),
+              subject: "user",
+              action: "spend_cap.raise",
+              resource: `cloud.monthly_cap|${String(cents)}`,
+              conversation: null,
+              tier: "critical",
+              summary: `Raise the monthly spending cap for cloud models from $${(capCents / 100).toFixed(2)} to $${(cents / 100).toFixed(2)}.`,
+              choices: [{ scope: "once", label: "Allow once" }],
+            };
+            pending.set(request.id, request);
+            record("spend_cap.raise", "cloud.monthly_cap", "ask", "approval requested");
+            throw { code: "approval_required", message: "This needs your approval first.", approval: request } satisfies ApiError;
+          }
+          record("spend_cap.raise", "cloud.monthly_cap", "allow", "approved once");
+        } else {
+          record("settings.write", "cloud.monthly_cap_cents", "allow", "ordinary");
+        }
+        capCents = cents;
+        return cloudStatus();
+      }
+      case "cloud_usage":
+        return { budget: budget(), requestsThisMonth: usage.length, recent: usage.map((u) => ({ ...u })) };
       default:
         throw new Error(`unexpected command ${cmd}`);
     }
@@ -393,6 +629,9 @@ export function fakeCore(options: Options = {}) {
     conversationIds: () => [...conversations.keys()],
     audit: () => audit.map((e) => ({ ...e })),
     grants: () => grants.map((g) => ({ ...g })),
+    /** Cloud request bodies that were actually "sent", in order. */
+    sentBodies: () => [...sentBodies],
+    spentNano: () => spentNano,
   };
 }
 /* eslint-enable @typescript-eslint/only-throw-error */
