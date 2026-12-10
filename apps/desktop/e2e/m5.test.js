@@ -75,11 +75,11 @@ async function savedPath(page, what) {
 
 function unzip(zip) {
   const dir = tempDir();
-  const result = spawnSync(
-    "powershell",
-    ["-NoProfile", "-NonInteractive", "-Command", `Expand-Archive -LiteralPath '${zip}' -DestinationPath '${dir}'`],
-    { encoding: "utf8" },
-  );
+  // Windows' own bsdtar reads ZIP files. Expand-Archive is avoided: on the
+  // hosted runner Windows PowerShell loads PowerShell 7's Archive module,
+  // which then fails.
+  const tar = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
+  const result = spawnSync(tar, ["-xf", zip, "-C", dir], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
   assert.ok(readdirSync(dir).length > 0, `nothing was extracted: ${result.stdout} ${result.stderr}`);
   return dir;
