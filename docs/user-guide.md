@@ -7,7 +7,7 @@ ever sent to it without you seeing and allowing that exact request.
 ## Install
 
 1. Install [Ollama](https://ollama.com/download) and one model, for example run
-   `ollama pull qwen3:8b` in a terminal.
+   `ollama pull qwen3:8b` in a terminal. The README lists [which model suits your PC](../README.md#try-it).
 2. Download the `.msi` from the newest release on the
    [Releases page](https://github.com/Minifire1/omnia/releases) and run it. The installer is not
    code-signed, so SmartScreen warns you: choose **More info**, then **Run anyway**.

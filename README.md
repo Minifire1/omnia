@@ -172,9 +172,25 @@ transcripts, audit log) as one ZIP, and Settings → Diagnostics checks the data
 index and the audit log and can save a report with the logs for a bug report. A short
 [user guide](docs/user-guide.md) covers all of it.
 
-**Before you start,** install [Ollama](https://ollama.com/download) and at least one model, for
-example `ollama pull qwen3:8b` in a terminal. If Ollama listens somewhere other than
+**Before you start,** install [Ollama](https://ollama.com/download) and at least one model (see
+below), for example `ollama pull qwen3:8b` in a terminal. If Ollama listens somewhere other than
 `127.0.0.1:11434`, set the address in OMNIA's Settings (only addresses on this PC are accepted).
+
+**Which model to install.** A model runs fast when it fits in your graphics card's memory (VRAM):
+roughly its download size plus 1–2 GB. One that does not fit still works, partly on the CPU, but
+replies come much more slowly. Recommended (checked December 2026):
+
+| Your PC | Model | Download | Command |
+| --- | --- | --- | --- |
+| No dedicated GPU, or under 6 GB of VRAM | Qwen3 4B | 2.5 GB | `ollama pull qwen3:4b` |
+| 8–12 GB of VRAM (for example an RTX 3060) | **Qwen3 8B** (the default suggestion) | 5.2 GB | `ollama pull qwen3:8b` |
+| 12 GB of VRAM, second opinion | Gemma 4 12B | 7.7 GB | `ollama pull gemma4:12b` |
+| 24 GB of VRAM | Qwen3.8 27B | 18 GB | `ollama pull qwen3.8:27b` |
+
+Qwen3 models think before they answer; OMNIA shows that reasoning in a collapsed section. You can
+install several and pick one per conversation. OMNIA uses text only, so a model's image or audio
+abilities are not used in V1. Check each model's licence on its [Ollama page](https://ollama.com/library)
+if that matters for your use.
 
 **Install it** (Windows 10/11 x64):
 
