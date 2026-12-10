@@ -312,11 +312,18 @@ export function ChatSection({
       setDraftChoice(next);
       return;
     }
+    // Show the new model at once, so a message sent before the core answers
+    // goes to the model the picker shows; put the old one back on failure.
+    const before = selected;
+    const apply = (c: Conversation) => {
+      setConversations((prev) => prev.map((p) => (p.id === c.id ? c : p)));
+    };
+    apply({ ...before, provider: next.provider, model: next.model });
     try {
-      const updated = await api.setConversationModel(selected.id, next);
-      setConversations((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      apply(await api.setConversationModel(before.id, next));
       if (next.provider === "ollama") onModelUsed(next.model);
     } catch (e) {
+      apply(before);
       setError(toUiError(e));
     }
   }

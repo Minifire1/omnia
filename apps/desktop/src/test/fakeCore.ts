@@ -79,6 +79,8 @@ interface Options {
   grants?: Grant[];
   /** Cloud setup at startup: a saved key and a cap in cents. */
   cloud?: { keySaved?: boolean; capCents?: number; online?: boolean };
+  /** Holds `set_conversation_model` until this settles, like a busy core. */
+  modelChange?: Promise<void>;
   /** Notes and folders that exist at startup. */
   notes?: Note[];
   folders?: Folder[];
@@ -623,6 +625,7 @@ export function fakeCore(options: Options = {}) {
         return { ...conversation };
       }
       case "set_conversation_model": {
+        await options.modelChange;
         const conversation = conversations.get(String(args.conversationId)) ?? fail("not_found", "Gone.");
         conversation.model = String(args.model);
         conversation.provider = String(args.provider);

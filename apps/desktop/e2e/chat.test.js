@@ -142,6 +142,10 @@ describe("M1 local chat", () => {
       const { page } = app;
       await setOllamaAddress(page, ollama.url);
       await openChat(page);
+      // Sending before the model list has loaded does nothing (there is no
+      // model to send to yet), and would leave this test's script queued
+      // for the next test.
+      await page.getByText("ollama 0.0.0-mock · 2 models").waitFor();
       await send(page, "Count slowly");
       await messages(page).getByText(/w3 /).waitFor();
       // The box empties on send, not when the reply ends.
