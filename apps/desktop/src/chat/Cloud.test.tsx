@@ -79,6 +79,27 @@ describe("cloud models", () => {
     expect(decisions).toEqual(["ask", "allow", "ask", "deny"]);
   });
 
+  it("sends to the model the picker shows, even before the core has saved the choice", async () => {
+    let release: () => void = () => undefined;
+    const core = fakeCore({
+      cloud: { keySaved: true, capCents: 500 },
+      modelChange: new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    });
+    const user = await openApp();
+    await user.type(screen.getByRole("textbox", { name: "Message" }), "Hi{Enter}");
+    expect(await transcript().findByText("Hello from the fake core.")).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByRole("combobox"), SONNET);
+    await user.type(screen.getByRole("textbox", { name: "Message" }), "Next{Enter}");
+    // The core has not answered the model change yet; the message still asks.
+    const dialog = await screen.findByRole("dialog", { name: "Send to Claude Sonnet 5.5?" });
+    await user.click(within(dialog).getByRole("button", { name: "Deny" }));
+    release();
+    expect(core.sentBodies()).toEqual([]);
+  });
+
   it("lets the user leave messages out, then shows the changed request before sending", async () => {
     const core = fakeCore({ cloud: { keySaved: true, capCents: 500 } });
     const user = await openApp();
