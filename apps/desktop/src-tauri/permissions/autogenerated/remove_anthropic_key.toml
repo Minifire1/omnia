@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-remove-anthropic-key"
+description = "Enables the remove_anthropic_key command without any pre-configured scope."
+commands.allow = ["remove_anthropic_key"]
+
+[[permission]]
+identifier = "deny-remove-anthropic-key"
+description = "Denies the remove_anthropic_key command without any pre-configured scope."
+commands.deny = ["remove_anthropic_key"]

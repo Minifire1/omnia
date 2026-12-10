@@ -8,10 +8,14 @@ mod audit;
 mod conversations;
 mod grants;
 mod migrations;
+mod notes;
+mod search;
 mod settings;
 mod usage;
 
 use std::path::Path;
+
+use search::IndexLocation;
 use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::{Connection, OpenFlags};
@@ -20,6 +24,8 @@ pub use audit::{AuditQuery, AuditRow, GENESIS_HASH, NewAuditRow};
 pub use conversations::{ConversationRow, MessageOutcome, MessageRole, MessageRow, MessageStatus};
 pub use grants::GrantRow;
 pub use migrations::LATEST_SCHEMA_VERSION;
+pub use notes::{FolderRow, NoteRow, NoteSummaryRow, NoteVersionRow, SaveNote, SaveOutcome};
+pub use search::{IndexStatus, SearchRow, fts_query};
 pub use usage::UsageRow;
 
 #[derive(Debug, thiserror::Error)]
@@ -32,6 +38,9 @@ pub enum StoreError {
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
 }
+
+/// The search index's file name, next to the main database.
+pub const INDEX_FILE: &str = "index.db";
 
 pub type Result<T> = std::result::Result<T, StoreError>;
 
@@ -51,15 +60,15 @@ impl Store {
         // and switching the journal mode already changes the file.
         migrations::check_not_newer(&conn)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
-        Self::prepare(conn)
+        Self::prepare(conn, IndexLocation::File(path.with_file_name(INDEX_FILE)))
     }
 
     /// A private in-memory database, for tests of crates built on the store.
     pub fn open_in_memory() -> Result<Self> {
-        Self::prepare(Connection::open_in_memory()?)
+        Self::prepare(Connection::open_in_memory()?, IndexLocation::Memory)
     }
 
-    fn prepare(mut conn: Connection) -> Result<Self> {
+    fn prepare(mut conn: Connection, index: IndexLocation) -> Result<Self> {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let applied = migrations::migrate(&mut conn)?;
@@ -69,7 +78,12 @@ impl Store {
         // Someone editing the database by hand may have dropped the guards
         // that keep the audit log append-only; put them back on every start.
         conn.execute_batch(audit::GUARDS)?;
-        Ok(Self { conn: Mutex::new(conn) })
+        // The search index is derived data in its own file; it is set up
+        // (or recreated) here and brought in step with the notes.
+        search::attach(&conn, &index)?;
+        let store = Self { conn: Mutex::new(conn) };
+        store.repair_search_index()?;
+        Ok(store)
     }
 
     pub fn schema_version(&self) -> Result<u32> {

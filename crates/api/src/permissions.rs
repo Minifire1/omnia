@@ -242,6 +242,7 @@ fn choice_label(action: security::Action, scope: security::Scope) -> String {
         security::Scope::Always => match action {
             security::Action::ConversationDelete => "Always allow deleting conversations".into(),
             security::Action::DataExport => "Always allow this export".into(),
+            security::Action::NoteDelete => "Always allow deleting notes".into(),
             other => format!("Always allow: {}", other.standing_label().to_lowercase()),
         },
     }

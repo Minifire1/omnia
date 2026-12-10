@@ -3,7 +3,8 @@
 
 use omnia_api::{
     ApiError, AppInfo, ApprovalAnswer, AuditChain, AuditExport, AuditFilter, AuditPage, ChatEvent, CloudStatus,
-    CloudUsage, Conversation, Grant, KeyCheck, Message, OllamaStatus, Preferences, ThemePreference,
+    CloudUsage, Conversation, Folder, Grant, KeyCheck, Message, Note, NoteSummary, NoteVersion, NoteVersionText,
+    NotesExport, OllamaStatus, Preferences, SearchHit, SearchIndexStatus, ThemePreference,
 };
 use tauri::State;
 use tauri::ipc::Channel;
@@ -164,6 +165,127 @@ pub fn set_spend_cap(core: State<'_, Core>, cents: u32) -> Result<CloudStatus, A
 #[tauri::command]
 pub fn cloud_usage(core: State<'_, Core>) -> Result<CloudUsage, ApiError> {
     core.api()?.cloud_usage()
+}
+
+#[tauri::command]
+pub fn folders(core: State<'_, Core>) -> Result<Vec<Folder>, ApiError> {
+    core.api()?.folders()
+}
+
+#[tauri::command]
+pub fn create_folder(core: State<'_, Core>, parent_id: Option<String>, name: String) -> Result<Folder, ApiError> {
+    core.api()?.create_folder(parent_id.as_deref(), &name)
+}
+
+#[tauri::command]
+pub fn rename_folder(core: State<'_, Core>, folder_id: String, name: String) -> Result<Folder, ApiError> {
+    core.api()?.rename_folder(&folder_id, &name)
+}
+
+#[tauri::command]
+pub fn delete_folder(core: State<'_, Core>, folder_id: String) -> Result<(), ApiError> {
+    core.api()?.delete_folder(&folder_id)
+}
+
+#[tauri::command]
+pub fn notes(core: State<'_, Core>) -> Result<Vec<NoteSummary>, ApiError> {
+    core.api()?.notes()
+}
+
+#[tauri::command]
+pub fn note(core: State<'_, Core>, note_id: String) -> Result<Note, ApiError> {
+    core.api()?.note(&note_id)
+}
+
+#[tauri::command]
+pub fn create_note(core: State<'_, Core>, folder_id: Option<String>, title: String) -> Result<Note, ApiError> {
+    core.api()?.create_note(folder_id.as_deref(), &title)
+}
+
+#[tauri::command]
+pub fn save_note(
+    core: State<'_, Core>,
+    note_id: String,
+    base_revision: i64,
+    title: String,
+    body: String,
+) -> Result<Note, ApiError> {
+    core.api()?.save_note(&note_id, base_revision, &title, &body)
+}
+
+#[tauri::command]
+pub fn move_note(core: State<'_, Core>, note_id: String, folder_id: Option<String>) -> Result<Note, ApiError> {
+    core.api()?.move_note(&note_id, folder_id.as_deref())
+}
+
+#[tauri::command]
+pub fn delete_note(core: State<'_, Core>, note_id: String) -> Result<(), ApiError> {
+    core.api()?.delete_note(&note_id)
+}
+
+#[tauri::command]
+pub fn note_history(core: State<'_, Core>, note_id: String) -> Result<Vec<NoteVersion>, ApiError> {
+    core.api()?.note_history(&note_id)
+}
+
+#[tauri::command]
+pub fn note_version(core: State<'_, Core>, version_id: String) -> Result<NoteVersionText, ApiError> {
+    core.api()?.note_version(&version_id)
+}
+
+#[tauri::command]
+pub fn restore_note_version(
+    core: State<'_, Core>,
+    note_id: String,
+    version_id: String,
+    base_revision: i64,
+) -> Result<Note, ApiError> {
+    core.api()?.restore_note_version(&note_id, &version_id, base_revision)
+}
+
+#[tauri::command]
+pub fn search_notes(core: State<'_, Core>, query: String) -> Result<Vec<SearchHit>, ApiError> {
+    core.api()?.search_notes(&query)
+}
+
+#[tauri::command]
+pub fn search_index_status(core: State<'_, Core>) -> Result<SearchIndexStatus, ApiError> {
+    core.api()?.search_index_status()
+}
+
+#[tauri::command]
+pub fn rebuild_search_index(core: State<'_, Core>) -> Result<SearchIndexStatus, ApiError> {
+    core.api()?.rebuild_search_index()
+}
+
+#[tauri::command]
+pub fn export_note(core: State<'_, Core>, note_id: String) -> Result<NotesExport, ApiError> {
+    core.api()?.export_note(&note_id)
+}
+
+#[tauri::command]
+pub fn export_notes(core: State<'_, Core>, folder_id: Option<String>) -> Result<NotesExport, ApiError> {
+    core.api()?.export_notes(folder_id.as_deref())
+}
+
+#[tauri::command]
+pub fn trashed_notes(core: State<'_, Core>) -> Result<Vec<NoteSummary>, ApiError> {
+    core.api()?.trashed_notes()
+}
+
+#[tauri::command]
+pub fn trash_note(core: State<'_, Core>, note_id: String) -> Result<Note, ApiError> {
+    core.api()?.trash_note(&note_id)
+}
+
+#[tauri::command]
+pub fn restore_note(core: State<'_, Core>, note_id: String) -> Result<Note, ApiError> {
+    core.api()?.restore_note(&note_id)
+}
+
+#[tauri::command]
+pub fn empty_trash(core: State<'_, Core>) -> Result<u32, ApiError> {
+    core.api()?.empty_trash()
 }
 
 /// Sends reply progress to the webview. If the window is gone the reply

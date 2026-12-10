@@ -133,6 +133,57 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
           CREATE INDEX cloud_usage_by_time ON cloud_usage (at_ms);
           CREATE INDEX cloud_usage_by_conversation ON cloud_usage (conversation_id);",
     },
+    Migration {
+        version: 5,
+        name: "notes",
+        // A note is its Markdown text in a row. `num` is a stable integer key
+        // for the search index (AUTOINCREMENT, so a deleted note's number is
+        // never reused). `revision` goes up by one on every save; a save
+        // names the revision it started from, so a stale editor can never
+        // overwrite newer text.
+        //
+        // note_versions is the history. The newest version always equals the
+        // note; saves close together are folded into one version, so typing
+        // does not create hundreds of them. A folder that still holds notes
+        // or folders cannot be deleted.
+        //
+        // Folders nest (parent_id). Deleting a note first moves it to the
+        // trash (trashed_at_ms set); it is only removed for good from there.
+        //
+        // Times here are Unix milliseconds from the domain's clock.
+        sql: "CREATE TABLE folders (
+              id            TEXT PRIMARY KEY NOT NULL,
+              parent_id     TEXT REFERENCES folders (id) ON DELETE RESTRICT,
+              name          TEXT NOT NULL,
+              created_at_ms INTEGER NOT NULL
+          ) STRICT;
+          CREATE INDEX folders_by_parent ON folders (parent_id);
+
+          CREATE TABLE notes (
+              num           INTEGER PRIMARY KEY AUTOINCREMENT,
+              id            TEXT NOT NULL UNIQUE,
+              folder_id     TEXT REFERENCES folders (id) ON DELETE RESTRICT,
+              title         TEXT NOT NULL,
+              body          TEXT NOT NULL,
+              revision      INTEGER NOT NULL CHECK (revision >= 1),
+              created_at_ms INTEGER NOT NULL,
+              updated_at_ms INTEGER NOT NULL,
+              trashed_at_ms INTEGER
+          ) STRICT;
+          CREATE INDEX notes_by_folder ON notes (folder_id);
+          CREATE INDEX notes_by_activity ON notes (updated_at_ms DESC);
+
+          CREATE TABLE note_versions (
+              id            TEXT PRIMARY KEY NOT NULL,
+              note_id       TEXT NOT NULL REFERENCES notes (id) ON DELETE CASCADE,
+              revision      INTEGER NOT NULL,
+              title         TEXT NOT NULL,
+              body          TEXT NOT NULL,
+              started_at_ms INTEGER NOT NULL,
+              saved_at_ms   INTEGER NOT NULL
+          ) STRICT;
+          CREATE INDEX note_versions_by_note ON note_versions (note_id, saved_at_ms);",
+    },
 ];
 
 /// The schema version this build of OMNIA writes.
@@ -197,6 +248,9 @@ mod tests {
         assert!(table_exists(&conn, "grants"));
         assert!(table_exists(&conn, "audit_log"));
         assert!(table_exists(&conn, "cloud_usage"));
+        assert!(table_exists(&conn, "notes"));
+        assert!(table_exists(&conn, "note_versions"));
+        assert!(table_exists(&conn, "folders"));
     }
 
     #[test]
@@ -216,7 +270,7 @@ mod tests {
         .unwrap();
         tx.commit().unwrap();
 
-        assert_eq!(migrate(&mut conn).unwrap(), 1);
+        assert_eq!(migrate(&mut conn).unwrap(), LATEST_SCHEMA_VERSION - 3);
         let provider: String =
             conn.query_row("SELECT provider FROM conversations WHERE id = 'c1'", [], |r| r.get(0)).unwrap();
         assert_eq!(provider, "ollama");
@@ -224,6 +278,25 @@ mod tests {
             .query_row("SELECT content, route_reason FROM messages WHERE id = 'm1'", [], |r| Ok((r.get(0)?, r.get(1)?)))
             .unwrap();
         assert_eq!((content.as_str(), route), ("Hi", None));
+    }
+
+    #[test]
+    fn upgrades_a_version_4_database_keeping_conversations_and_adding_notes() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let tx = conn.transaction().unwrap();
+        for m in &MIGRATIONS[..4] {
+            tx.execute_batch(m.sql).unwrap();
+        }
+        tx.pragma_update(None, "user_version", 4).unwrap();
+        tx.execute("INSERT INTO conversations (id, title, model) VALUES ('c1', 'Old chat', 'qwen3:8b')", []).unwrap();
+        tx.commit().unwrap();
+
+        assert_eq!(migrate(&mut conn).unwrap(), 1);
+        let title: String =
+            conn.query_row("SELECT title FROM conversations WHERE id = 'c1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(title, "Old chat");
+        let notes: i64 = conn.query_row("SELECT count(*) FROM notes", [], |r| r.get(0)).unwrap();
+        assert_eq!(notes, 0);
     }
 
     #[test]

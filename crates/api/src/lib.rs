@@ -8,6 +8,7 @@
 
 mod cloud;
 mod error;
+mod notes;
 mod permissions;
 mod types;
 
@@ -16,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use omnia_ai::{Anthropic, Ollama, SecretStore, SystemStore};
 use omnia_chat::{Backend, Chat, CloudCall, Spending};
 use omnia_kernel::{DataDir, Egress, parse_local_url};
+use omnia_knowledge::Notes;
 use omnia_security::{AUDIT_LOG_RESOURCE, Action, Permit, Request, Security, Subject as Actor};
 use omnia_store::{AuditQuery, Store};
 
@@ -24,6 +26,10 @@ pub use cloud::{
     UsageEntry, usd,
 };
 pub use error::{ApiError, ErrorCode};
+pub use notes::{
+    Folder, NOTES_EXPORT_RESOURCE, Note, NoteSummary, NoteVersion, NoteVersionText, NotesExport, SearchHit,
+    SearchIndexStatus,
+};
 pub use permissions::{
     ApprovalAnswer, ApprovalChoice, ApprovalRequest, AuditChain, AuditEntry, AuditExport, AuditFilter, AuditPage,
     Grant, Scope, Subject, Tier,
@@ -34,7 +40,7 @@ pub use types::{
 };
 
 /// Bumped on any breaking change to a command or a type in this crate.
-pub const API_VERSION: u32 = 4;
+pub const API_VERSION: u32 = 5;
 
 /// Audit rows returned per page.
 pub const AUDIT_PAGE_SIZE: u32 = 200;
@@ -46,6 +52,7 @@ const DEFAULT_MODEL_KEY: &str = "chat.default_model";
 pub struct Api {
     store: Arc<Store>,
     chat: Chat,
+    notes: Notes,
     security: Security,
     egress: Egress,
     data_dir: DataDir,
@@ -90,6 +97,7 @@ impl Api {
         data_dir.ensure()?;
         let store = Arc::new(Store::open(&data_dir.database_path())?);
         let chat = Chat::new(store.clone())?;
+        let notes = Notes::new(store.clone(), std::sync::Arc::new(system_now_ms));
         // Checks the audit chain; a broken chain is reported, not fatal.
         let security = Security::open(store.clone())?;
         let egress = Egress::new();
@@ -105,6 +113,7 @@ impl Api {
         Ok(Self {
             store,
             chat,
+            notes,
             security,
             egress,
             data_dir,
@@ -419,9 +428,13 @@ impl Api {
     }
 }
 
+fn system_now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or_default()
+}
+
 /// Creates `<stem>.<ext>` in `dir`, or `<stem>-2.<ext>` and so on if it
 /// exists: an export never replaces an earlier file.
-fn create_new_file(
+pub(crate) fn create_new_file(
     dir: &std::path::Path,
     stem: &str,
     ext: &str,

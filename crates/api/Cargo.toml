@@ -10,6 +10,7 @@ publish.workspace = true
 omnia-ai.workspace = true
 omnia-chat.workspace = true
 omnia-kernel.workspace = true
+omnia-knowledge.workspace = true
 omnia-security.workspace = true
 omnia-store.workspace = true
 serde.workspace = true

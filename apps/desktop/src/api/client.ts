@@ -29,6 +29,14 @@ import type { OllamaStatus } from "./bindings/OllamaStatus";
 import type { Preferences } from "./bindings/Preferences";
 import type { ThemePreference } from "./bindings/ThemePreference";
 import type { UsageEntry } from "./bindings/UsageEntry";
+import type { Folder } from "./bindings/Folder";
+import type { Note } from "./bindings/Note";
+import type { NoteSummary } from "./bindings/NoteSummary";
+import type { NoteVersion } from "./bindings/NoteVersion";
+import type { NoteVersionText } from "./bindings/NoteVersionText";
+import type { NotesExport } from "./bindings/NotesExport";
+import type { SearchHit } from "./bindings/SearchHit";
+import type { SearchIndexStatus } from "./bindings/SearchIndexStatus";
 
 export type {
   ApiError,
@@ -56,6 +64,14 @@ export type {
   Preferences,
   ThemePreference,
   UsageEntry,
+  Folder,
+  Note,
+  NoteSummary,
+  NoteVersion,
+  NoteVersionText,
+  NotesExport,
+  SearchHit,
+  SearchIndexStatus,
 };
 
 /** Where replies come from: `ollama` on this PC, `anthropic` in the cloud. */
@@ -183,4 +199,38 @@ export const api = {
   /** Raising the cap is critical: rejects with `approval_required` every time. */
   setSpendCap: (cents: number) => recorded(invoke<CloudStatus>("set_spend_cap", { cents })),
   cloudUsage: () => invoke<CloudUsage>("cloud_usage"),
+
+  folders: () => invoke<Folder[]>("folders"),
+  createFolder: (parentId: string | null, name: string) =>
+    recorded(invoke<Folder>("create_folder", { parentId, name })),
+  renameFolder: (folderId: string, name: string) => recorded(invoke<Folder>("rename_folder", { folderId, name })),
+  /** Only an empty folder can be deleted. Recorded in the audit log. */
+  deleteFolder: (folderId: string) => recorded(invoke<null>("delete_folder", { folderId })),
+  /** Notes not in the trash. */
+  notes: () => invoke<NoteSummary[]>("notes"),
+  trashedNotes: () => invoke<NoteSummary[]>("trashed_notes"),
+  note: (noteId: string) => invoke<Note>("note", { noteId }),
+  createNote: (folderId: string | null, title: string) => recorded(invoke<Note>("create_note", { folderId, title })),
+  /** Rejects with `conflict` (writing nothing) if the note is no longer at `baseRevision`. */
+  saveNote: (noteId: string, baseRevision: number, title: string, body: string) =>
+    recorded(invoke<Note>("save_note", { noteId, baseRevision, title, body })),
+  moveNote: (noteId: string, folderId: string | null) => recorded(invoke<Note>("move_note", { noteId, folderId })),
+  /** Recoverable: the note can be restored from the trash. */
+  trashNote: (noteId: string) => recorded(invoke<Note>("trash_note", { noteId })),
+  restoreNote: (noteId: string) => recorded(invoke<Note>("restore_note", { noteId })),
+  /** For good, from the trash only. Sensitive: rejects with `approval_required` unless a grant covers it. */
+  deleteNote: (noteId: string) => recorded(invoke<null>("delete_note", { noteId })),
+  /** Sensitive. Resolves with how many notes were deleted. */
+  emptyTrash: () => recorded(invoke<number>("empty_trash")),
+  noteHistory: (noteId: string) => invoke<NoteVersion[]>("note_history", { noteId }),
+  noteVersion: (versionId: string) => invoke<NoteVersionText>("note_version", { versionId }),
+  restoreNoteVersion: (noteId: string, versionId: string, baseRevision: number) =>
+    recorded(invoke<Note>("restore_note_version", { noteId, versionId, baseRevision })),
+  searchNotes: (query: string) => invoke<SearchHit[]>("search_notes", { query }),
+  searchIndexStatus: () => invoke<SearchIndexStatus>("search_index_status"),
+  rebuildSearchIndex: () => invoke<SearchIndexStatus>("rebuild_search_index"),
+  /** Sensitive: rejects with `approval_required` unless a grant covers it. */
+  exportNote: (noteId: string) => recorded(invoke<NotesExport>("export_note", { noteId })),
+  /** Every note, or one folder and what is in it. Sensitive: rejects with `approval_required` unless a grant covers it. */
+  exportNotes: (folderId: string | null) => recorded(invoke<NotesExport>("export_notes", { folderId })),
 };

@@ -114,10 +114,41 @@ rendered screens with a tool.
 - **Status bar** adds the Ollama state: "ollama 0.13.0 · 3 models", or "ollama: not running" in the
   danger colour.
 
+## Patterns in M4 (notes)
+
+- **Notes column:** the same frame-coloured column as the conversation list, headed "Notes".
+  A search field that opens Ctrl+K, "New note" and "New folder", then notes outside any folder,
+  then one group per folder under its uppercase mono name with quiet mono text actions (+note,
+  +folder, rename, export, delete when empty). A subfolder is indented under its parent with a
+  hairline down its left edge instead of a full rule. "Trash" with its count sits at the foot of
+  the column. The open note (or the trash) gets the 2px accent bar.
+- **A note is a page, not a card:** the title is a borderless 26px display input whose underline
+  turns accent on focus; under it one mono line of facts (folder, "Saved 14:02 · rev 7", or
+  "Edited", "Saving…", "Not saved" in the danger colour) and the actions. The text sits at reading
+  width in the 16px reading size, rendered with the same Markdown styles as chat replies.
+- **Formatting toolbar:** one hairline-ruled strip of mono glyphs (B, I, S, `, H1–H3, •, 1., >,
+  {}); the active ones get the 2px accent underline used by segmented choices. Markdown shortcuts
+  typed in the text do the same.
+- **Markdown view:** the last toolbar button swaps the text for a CodeMirror view of the same
+  Markdown in the mono face, marks muted, a hairline on the left; the toggle is pressed while on.
+- **Trash:** a page with a ruled list (title, mono "Trashed" time, Restore and a quiet danger
+  "Delete for good"), "Empty trash" in the heading row. Moving a note to the trash asks nothing;
+  a status line with a left bar says so and offers Undo.
+- **Conflict:** the error pattern (danger bar, tinted block) above the text, saying nothing was
+  overwritten, with the two ways out as buttons.
+- **History:** a frame-coloured column on the right; versions as rows with mono time, revision
+  and length; the selected one previews below on the page surface with "Restore this version".
+- **Ctrl+K search:** a modal sheet with the accent top rule like approval prompts. A large
+  borderless input, then results as ruled rows: title, mono folder and date, and a snippet.
+  Matched word starts are marked with the accent wash. The selected row gets the accent bar.
+
 ## Keyboard
 
 - `Ctrl+1` Chat, `Ctrl+2` Notes, `Ctrl+3` Settings. Jumping by shortcut moves focus to the section
   heading so screen readers announce it.
+- `Ctrl+K` searches notes from anywhere, including while typing in a note.
+- Notes: `Ctrl+N` new note (in the open note's folder), `Ctrl+S` save now (it also saves on its
+  own after 1 second), `Enter` in the title moves to the text.
 - Chat: `Ctrl+N` new conversation, `Enter` send, `Shift+Enter` new line, `Esc` in the message box
   stops the reply, `Esc` while renaming cancels.
 - Tab order follows reading order: sidebar sections top to bottom, then the page.

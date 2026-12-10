@@ -21,6 +21,12 @@ export function actionTitle(action: string): string {
       return "Check a provider key";
     case "spend_cap.raise":
       return "Raise the spending cap";
+    case "note.write":
+      return "Write a note";
+    case "note.delete":
+      return "Delete a note";
+    case "folder.delete":
+      return "Delete a notes folder";
     default:
       return action;
   }

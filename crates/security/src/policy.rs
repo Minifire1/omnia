@@ -33,6 +33,14 @@ pub enum Action {
     /// Raise the monthly spending cap. Resource: the cap's setting key.
     /// Lowering it is an ordinary settings write.
     SpendCapRaise,
+    /// Create, edit, move, trash or restore a note, or create or rename a
+    /// notes folder. Resource: the note or folder id, or `notes` for a new one.
+    NoteWrite,
+    /// Delete a note and its history for good (from the trash). Resource:
+    /// the note id, or `trash` for emptying the trash.
+    NoteDelete,
+    /// Delete an empty notes folder. Resource: the folder id.
+    FolderDelete,
 }
 
 /// How much confirmation an action needs.
@@ -73,18 +81,23 @@ pub fn rule(subject: Subject, action: Action, resource: &str) -> Rule {
     let provider_tier = || if LOCAL_PROVIDERS.contains(&resource) { Tier::Ordinary } else { Tier::Critical };
     match subject {
         Subject::User => Rule::Tier(match action {
-            SettingsWrite | PermissionRevoke | CredentialWrite | ProviderCheck => Tier::Ordinary,
+            // A folder can only be deleted once it is empty, so nothing is lost.
+            SettingsWrite | PermissionRevoke | CredentialWrite | ProviderCheck | FolderDelete | NoteWrite => {
+                Tier::Ordinary
+            }
             ProviderSend => provider_tier(),
-            ConversationDelete | DataExport => Tier::Sensitive,
+            ConversationDelete | NoteDelete | DataExport => Tier::Sensitive,
             SpendCapRaise => Tier::Critical,
         }),
         Subject::Assistant => match action {
             // An agent can never change its own access or the settings that
             // bound it (spend cap, permissions, credentials, where data goes).
             SettingsWrite | PermissionRevoke | CredentialWrite | SpendCapRaise => Rule::Forbidden,
+            // In V1 only the user writes notes.
+            NoteWrite => Rule::Forbidden,
             // Nothing the assistant does is ordinary: it always asks first.
             ProviderSend => Rule::Tier(provider_tier().max(Tier::Sensitive)),
-            ConversationDelete | DataExport | ProviderCheck => Rule::Tier(Tier::Sensitive),
+            ConversationDelete | NoteDelete | FolderDelete | DataExport | ProviderCheck => Rule::Tier(Tier::Sensitive),
         },
     }
 }
@@ -101,10 +114,11 @@ pub fn choices(tier: Tier, in_conversation: bool) -> Vec<Scope> {
 
 /// What a standing grant for `action` on `resource` covers. Deleting a
 /// conversation can only happen once per conversation, so a standing grant
-/// for it covers every conversation; everything else stays on its resource.
+/// for it covers every conversation (and likewise for notes); everything
+/// else stays on its resource.
 pub fn standing_resource(action: Action, resource: &str) -> String {
     match action {
-        Action::ConversationDelete => ANY_RESOURCE.to_owned(),
+        Action::ConversationDelete | Action::NoteDelete => ANY_RESOURCE.to_owned(),
         _ => resource.to_owned(),
     }
 }
@@ -125,7 +139,7 @@ impl Subject {
 }
 
 impl Action {
-    pub const ALL: [Action; 8] = [
+    pub const ALL: [Action; 11] = [
         Self::SettingsWrite,
         Self::ProviderSend,
         Self::ConversationDelete,
@@ -134,6 +148,9 @@ impl Action {
         Self::CredentialWrite,
         Self::ProviderCheck,
         Self::SpendCapRaise,
+        Self::NoteWrite,
+        Self::NoteDelete,
+        Self::FolderDelete,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -146,6 +163,9 @@ impl Action {
             Self::CredentialWrite => "credential.write",
             Self::ProviderCheck => "provider.check",
             Self::SpendCapRaise => "spend_cap.raise",
+            Self::NoteWrite => "note.write",
+            Self::NoteDelete => "note.delete",
+            Self::FolderDelete => "folder.delete",
         }
     }
     pub fn parse(s: &str) -> Option<Self> {
@@ -162,6 +182,9 @@ impl Action {
             Self::CredentialWrite => "Change provider keys",
             Self::ProviderCheck => "Check provider keys",
             Self::SpendCapRaise => "Raise the spending cap",
+            Self::NoteWrite => "Write notes",
+            Self::NoteDelete => "Delete notes",
+            Self::FolderDelete => "Delete note folders",
         }
     }
 }
@@ -217,6 +240,15 @@ mod tests {
         assert_eq!(t(Assistant, CredentialWrite, "anthropic"), Rule::Forbidden);
         assert_eq!(t(Assistant, SpendCapRaise, "cloud.monthly_cap"), Rule::Forbidden);
         assert_eq!(t(Assistant, ProviderCheck, "anthropic"), Rule::Tier(Tier::Sensitive));
+
+        assert_eq!(t(User, NoteDelete, "n1"), Rule::Tier(Tier::Sensitive));
+        assert_eq!(t(User, NoteWrite, "n1"), Rule::Tier(Tier::Ordinary));
+        assert_eq!(t(Assistant, NoteWrite, "n1"), Rule::Forbidden);
+        assert_eq!(t(User, FolderDelete, "f1"), Rule::Tier(Tier::Ordinary));
+        assert_eq!(t(Assistant, NoteDelete, "n1"), Rule::Tier(Tier::Sensitive));
+        assert_eq!(t(Assistant, FolderDelete, "f1"), Rule::Tier(Tier::Sensitive));
+        assert_eq!(standing_resource(NoteDelete, "n1"), ANY_RESOURCE);
+        assert_eq!(standing_resource(DataExport, "notes"), "notes");
     }
 
     #[test]

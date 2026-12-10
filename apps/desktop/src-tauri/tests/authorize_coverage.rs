@@ -54,6 +54,28 @@ const EFFECTS: &[(&str, Effect)] = &[
     ("remove_anthropic_key", Audited("credential.write")),
     ("set_spend_cap", Audited("spend_cap.raise")),
     ("cloud_usage", Exempt("reads the database")),
+    ("folders", Exempt("reads the database")),
+    ("create_folder", Audited("note.write")),
+    ("rename_folder", Audited("note.write")),
+    ("delete_folder", Audited("folder.delete")),
+    ("notes", Exempt("reads the database")),
+    ("note", Exempt("reads the database")),
+    ("create_note", Audited("note.write")),
+    ("save_note", Audited("note.write")),
+    ("move_note", Audited("note.write")),
+    ("delete_note", Audited("note.delete")),
+    ("note_history", Exempt("reads the database")),
+    ("note_version", Exempt("reads the database")),
+    ("restore_note_version", Audited("note.write")),
+    ("search_notes", Exempt("reads the database and the search index")),
+    ("search_index_status", Exempt("reads the database and the search index")),
+    ("rebuild_search_index", Exempt("rewrites the derived search index from the database; nothing leaves the PC")),
+    ("export_note", Audited("data.export")),
+    ("export_notes", Audited("data.export")),
+    ("trashed_notes", Exempt("reads the database")),
+    ("trash_note", Audited("note.write")),
+    ("restore_note", Audited("note.write")),
+    ("empty_trash", Audited("note.delete")),
 ];
 
 /// The command names declared in build.rs.
@@ -67,7 +89,7 @@ fn declared_commands() -> Vec<String> {
 #[test]
 fn every_declared_command_is_classified() {
     let declared = declared_commands();
-    assert!(declared.len() >= 25, "parsed {declared:?}");
+    assert!(declared.len() >= 47, "parsed {declared:?}");
     for name in &declared {
         assert!(EFFECTS.iter().any(|(n, _)| n == name), "{name} is not classified in EFFECTS");
     }
@@ -125,6 +147,63 @@ async fn every_sensitive_command_records_a_decision() {
                 let grant =
                     api.answer_approval(&request.id, ApprovalAnswer::Allow { scope: Scope::Always }).unwrap().unwrap();
                 api.revoke_grant(&grant.id).unwrap();
+            }
+            "delete_folder" => {
+                let folder = api.create_folder(None, "Empty").unwrap();
+                api.delete_folder(&folder.id).unwrap();
+            }
+            "create_folder" => drop(api.create_folder(None, "Made").unwrap()),
+            "rename_folder" => {
+                let folder = api.create_folder(None, "Before").unwrap();
+                api.rename_folder(&folder.id, "After").unwrap();
+            }
+            "create_note" => drop(api.create_note(None, "Made").unwrap()),
+            "save_note" => {
+                let note = api.create_note(None, "Saved").unwrap();
+                api.save_note(&note.id, 1, "Saved", "text").unwrap();
+            }
+            "move_note" => {
+                let note = api.create_note(None, "Moved").unwrap();
+                api.move_note(&note.id, None).unwrap();
+            }
+            "restore_note_version" => {
+                let note = api.create_note(None, "Restored").unwrap();
+                let version = api.note_history(&note.id).unwrap()[0].id.clone();
+                api.restore_note_version(&note.id, &version, 1).unwrap();
+            }
+            "trash_note" => {
+                let note = api.create_note(None, "Trashed").unwrap();
+                api.trash_note(&note.id).unwrap();
+            }
+            "restore_note" => {
+                let note = api.create_note(None, "Back").unwrap();
+                api.trash_note(&note.id).unwrap();
+                api.restore_note(&note.id).unwrap();
+            }
+            "empty_trash" => {
+                let note = api.create_note(None, "Emptied").unwrap();
+                api.trash_note(&note.id).unwrap();
+                let request = api.empty_trash().unwrap_err().approval.unwrap();
+                api.answer_approval(&request.id, ApprovalAnswer::Allow { scope: Scope::Once }).unwrap();
+                api.empty_trash().unwrap();
+            }
+            "delete_note" => {
+                let note = api.create_note(None, "Doomed").unwrap();
+                api.trash_note(&note.id).unwrap();
+                let request = api.delete_note(&note.id).unwrap_err().approval.unwrap();
+                api.answer_approval(&request.id, ApprovalAnswer::Allow { scope: Scope::Once }).unwrap();
+                api.delete_note(&note.id).unwrap();
+            }
+            "export_note" => {
+                let note = api.create_note(None, "Exported").unwrap();
+                let request = api.export_note(&note.id).unwrap_err().approval.unwrap();
+                api.answer_approval(&request.id, ApprovalAnswer::Allow { scope: Scope::Once }).unwrap();
+                api.export_note(&note.id).unwrap();
+            }
+            "export_notes" => {
+                let request = api.export_notes(None).unwrap_err().approval.unwrap();
+                api.answer_approval(&request.id, ApprovalAnswer::Allow { scope: Scope::Once }).unwrap();
+                api.export_notes(None).unwrap();
             }
             "export_audit_log" => {
                 let request = api.export_audit_log().unwrap_err().approval.unwrap();
