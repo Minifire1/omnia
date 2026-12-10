@@ -81,6 +81,7 @@ function unzip(zip) {
     { encoding: "utf8" },
   );
   assert.equal(result.status, 0, result.stderr);
+  assert.ok(readdirSync(dir).length > 0, `nothing was extracted: ${result.stdout} ${result.stderr}`);
   return dir;
 }
 
@@ -192,7 +193,7 @@ describe("M5 integration", () => {
       assert.ok(zip.startsWith(join(dataDir, "exports")), zip);
       const out = unzip(zip);
       for (const name of ["README.txt", "manifest.json", "omnia.db", "audit-log.csv"]) {
-        assert.ok(existsSync(join(out, name)), `${name} missing from the export`);
+        assert.ok(existsSync(join(out, name)), `${name} missing from the export: ${readdirSync(out).join(", ")}`);
       }
       assert.match(readFileSync(join(out, "notes", "Export me.md"), "utf8"), new RegExp(planted));
       const manifest = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8"));

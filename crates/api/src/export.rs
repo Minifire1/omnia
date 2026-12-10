@@ -115,7 +115,6 @@ impl<W: Write + Seek> ZipOut<W> {
         let now = chrono::Local::now().naive_local();
         let options = SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated)
-            .large_file(true)
             .last_modified_time(zip_time(now).unwrap_or_default());
         Self { zip: zip::ZipWriter::new(out), options, used: HashSet::new(), files: Vec::new() }
     }
@@ -147,7 +146,11 @@ impl<W: Write + Seek> ZipOut<W> {
     pub(crate) fn add_file(&mut self, path: &str, source: &Path) -> Result<(), ApiError> {
         self.used.insert(path.to_lowercase());
         let mut file = std::fs::File::open(source).map_err(io_error)?;
-        self.zip.start_file(path, self.options).map_err(zip_error)?;
+        // Zip64 fields only where a file needs them: Windows' own ZIP readers
+        // (Explorer, Expand-Archive) stumble over them on small entries.
+        let size = file.metadata().map_err(io_error)?.len();
+        let options = self.options.large_file(size >= u64::from(u32::MAX));
+        self.zip.start_file(path, options).map_err(zip_error)?;
         let mut hasher = blake3::Hasher::new();
         let mut buf = vec![0; 64 * 1024];
         let mut total = 0u64;
