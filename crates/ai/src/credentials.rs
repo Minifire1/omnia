@@ -3,7 +3,7 @@
 //! The key is written once from Settings and read only here, right before a
 //! request. It never goes back to the webview, into the database, the audit
 //! log or the log files (every key read is registered with the log
-//! redactor). The full credential vault replaces this in V2.
+//! redactor).
 
 use std::collections::HashMap;
 use std::sync::Mutex;

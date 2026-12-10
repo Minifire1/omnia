@@ -100,7 +100,7 @@ conversation never hides what was spent. Since M4: `folders`, `notes` and `note_
 Notes below).
 
 The Anthropic API key is not in the data folder: it is in Windows Credential Manager under
-`OMNIA` / `anthropic` (decided for V1; the vault replaces it in V2).
+`OMNIA` / `anthropic` (decided for V1).
 
 Schema version is SQLite's `user_version`. Migrations live in `crates/store/src/migrations.rs`;
 never edit a released migration, add a new one.

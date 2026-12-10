@@ -1,7 +1,7 @@
 //! Domain layer: Markdown notes.
 //!
 //! A note is a title and its Markdown text, kept in SQLite with a version
-//! history (decision D3: the CRDT form arrives with sync). [`Notes`] owns the
+//! history (decision D3; the CRDT form is not in V1). [`Notes`] owns the
 //! rules: what a valid title, text and folder name are, when a save starts a
 //! new version, that a save never overwrites text newer than the one the
 //! editor started from, and that every write and delete needs a permit from

@@ -75,7 +75,7 @@ A milestone is done only when all of these hold on its merge commit:
 | First cloud provider | Anthropic Claude |
 | Where the API key lives | Windows Credential Manager |
 | Code signing | Unsigned for V1; SmartScreen will warn |
-| Encryption at rest | None in V1; arrives with the vault |
+| Encryption at rest | Not in V1 |
 | Linking an existing notes folder | Not in V1; OMNIA's data folder only |
 | Spending cap | Yes, one monthly cap |
 | Target date | None yet |

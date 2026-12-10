@@ -5,6 +5,9 @@ record: what was chosen, why, and when to revisit it. [architecture.md](architec
 decisions onto the code. Add a new entry here rather than rewriting an old one when a decision
 changes.
 
+Several entries describe parts V1 does not build (the "In V1" column says which). They are kept so
+that what V1 does build does not close those paths off; each is marked **not in V1**.
+
 OMNIA is one Rust process with embedded engines. SQLite holds every fact, and every search index is
 a rebuildable projection of it.
 
@@ -13,18 +16,20 @@ outside SQLite or the filesystem, and the fewest dependencies, unless it fails a
 
 ## At a glance
 
-| # | Question | Decision | Runner-up | Revisit when |
-| --- | --- | --- | --- | --- |
-| D1 | Vector store | sqlite-vec (stable 0.1.x), exact search over int8 vectors, in a derived `index.db` | vec1 (IVF from sqlite.org) | About 1M chunks, or queries above 150 ms |
-| D2 | Full-text search | SQLite FTS5, contentless tables in `index.db` | Tantivy | Ranking or language analysis falls short in real use |
-| D3 | Editors | Tiptap 3 (ProseMirror) for notes and documents, CodeMirror 6 for code and Markdown source | Lexical | Not during V1 |
-| D4 | Windows code sandbox | Child process in a Less Privileged AppContainer inside a Job Object | WebAssembly for skills, later | A skill SDK opens to third parties |
-| D5 | Sync and merging | Yjs CRDT for rich content, signed change log for records, content-addressed chunks for files, QUIC on the LAN | Loro | Loro's editor bindings mature |
-| T1 | Organizations without accounts or a server | Key-based identities, signed membership log, hash-chained audit logs replicated to peers | none | n/a |
-| T2 | Portable build vs Windows service | No service in V1; headless tray mode with per-user autostart | Optional service, later | Work must run before Windows sign-in |
-| T3 | Unrecoverable master password | The password locks the whole workspace; one-time recovery key; optional unlock at Windows sign-in | none | n/a |
+| # | Question | Decision | Runner-up | Revisit when | In V1 |
+| --- | --- | --- | --- | --- | --- |
+| D1 | Vector store | sqlite-vec (stable 0.1.x), exact search over int8 vectors, in a derived `index.db` | vec1 (IVF from sqlite.org) | About 1M chunks, or queries above 150 ms | Not in V1 |
+| D2 | Full-text search | SQLite FTS5, contentless tables in `index.db` | Tantivy | Ranking or language analysis falls short in real use | Yes |
+| D3 | Editors | Tiptap 3 (ProseMirror) for notes and documents, CodeMirror 6 for code and Markdown source | Lexical | Not during V1 | Yes |
+| D4 | Windows code sandbox | Child process in a Less Privileged AppContainer inside a Job Object | WebAssembly for skills | A skill SDK opens to third parties | Not in V1 |
+| D5 | Sync and merging | Yjs CRDT for rich content, signed change log for records, content-addressed chunks for files, QUIC on the LAN | Loro | Loro's editor bindings mature | Not in V1 |
+| T1 | Organizations without accounts or a server | Key-based identities, signed membership log, hash-chained audit logs replicated to peers | none | n/a | Personal case only |
+| T2 | Portable build vs Windows service | No service in V1; headless tray mode with per-user autostart | Optional service | Work must run before Windows sign-in | No service; tray mode not in V1 |
+| T3 | Unrecoverable master password | The password locks the whole workspace; one-time recovery key; optional unlock at Windows sign-in | none | n/a | Not in V1 |
 
 ## D1. Vector store: sqlite-vec
+
+**Not in V1** (semantic search is not in V1).
 
 Embeddings go in a `vec0` table inside a separate derived database, `index.db`, stored as int8 with
 a float re-score of the top results. All access goes through a `VectorIndex` trait.
@@ -57,11 +62,13 @@ code, Markdown source, JSON and YAML. No third editor.
 **Why.** ProseMirror's schema-first model suits a structured knowledge base, and both editors have
 mature Yjs bindings for D5. Lexical, Milkdown, BlockNote and Monaco were considered and rejected.
 
-**Storage.** In V1 a note is its Markdown text in SQLite with version history. When sync arrives,
-notes become CRDT documents with a Markdown copy beside them for search, export and diffs. Linked
-external files will always stay plain files edited in place.
+**Storage.** In V1 a note is its Markdown text in SQLite with version history. Sync is not in V1; with
+sync, notes would become CRDT documents with a Markdown copy beside them for search, export and diffs. Linked
+external files (not in V1) stay plain files edited in place.
 
 ## D4. Windows code sandbox: AppContainer and Job Object
+
+**Not in V1** (V1 runs no third-party code).
 
 Any code OMNIA did not ship runs as a child process with no file, registry or network access by
 default. Each grant is explicit. The Job Object caps memory, CPU, process count and time, and kills
@@ -69,12 +76,14 @@ the whole tree on cancel. Files reach the sandbox through a staging folder; outp
 after approval.
 
 **Why.** It is a real OS boundary that needs no Windows Pro edition, VM or WSL install. Python with
-native libraries cannot run under WebAssembly. A Linux backend (Landlock, seccomp, cgroups) will sit
+native libraries cannot run under WebAssembly. A Linux backend (Landlock, seccomp, cgroups) would sit
 behind the same `Sandbox` trait.
 
 **Limit.** AppContainer is not a VM; a kernel exploit escapes it.
 
 ## D5. Sync: three data classes, one transport
+
+**Not in V1.**
 
 | Data | Merge | When it cannot merge |
 | --- | --- | --- |
@@ -100,6 +109,8 @@ organizations ship. V1 covers the personal case only.
 
 ## T2. No Windows service in V1
 
+**Not in V1:** the tray mode and the portable edition below; V1 has no background work.
+
 Background work runs in OMNIA's own headless mode: the same executable in the tray, started by a
 per-user autostart entry with no admin rights. A single-instance lock keeps one writer to SQLite.
 Every background scenario in the spec happens while the user is signed in, so a service adds
@@ -110,14 +121,14 @@ sign-in unlock.
 
 ## T3. Master password
 
-From the vault milestone on, a random workspace key encrypts the database, the index and internal
+**Not in V1.** With a vault, a random workspace key encrypts the database, the index and internal
 files. The master password (through Argon2id) and a one-time recovery key each wrap that key.
 Windows Hello and an optional sign-in unlock are conveniences on one device, never a recovery
 method. Losing both the password and the recovery key loses the workspace; setup says so plainly
 and asks for confirmation that the recovery key is stored.
 
-V1 ships without encryption and keeps its one API key in Windows Credential Manager. Existing data
-is encrypted in one migration when the vault arrives. No agent or provider ever reads the vault
+V1 ships without encryption and keeps its one API key in Windows Credential Manager. Encrypting
+existing data would then be one migration. No agent or provider ever reads the vault
 directly.
 
 ## Module boundaries
