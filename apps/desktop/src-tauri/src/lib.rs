@@ -85,6 +85,11 @@ pub fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
         commands::trash_note,
         commands::restore_note,
         commands::empty_trash,
+        commands::finish_welcome,
+        commands::save_reply_as_note,
+        commands::export_all_data,
+        commands::diagnostics,
+        commands::save_diagnostics,
     ])
 }
 

@@ -4,14 +4,15 @@
 
 OMNIA brings an AI assistant, a personal knowledge base and everyday working tools into one desktop app. It runs on your PC, works offline with local models, and never sends your data to a cloud provider without asking you first and showing exactly what will be sent.
 
-> **Status: early development (v0.5, milestone M4).**
+> **Status: V1 (v1.0.0).** All six V1 milestones are done.
 > You can chat with the models installed in your local [Ollama](https://ollama.com), fully offline,
 > with conversations saved on your PC. With your own Anthropic API key you can also use Claude:
 > before every cloud message OMNIA shows exactly what would be sent and what it may cost, sends
-> nothing until you allow it, and stops at a monthly spending cap you set. Sensitive actions ask
-> for your approval first, and every decision is kept in a tamper-evident audit log you can view
-> and export in Settings. Markdown notes with folders, history and full-text search (Ctrl+K) are
-> kept in the same local database. See the [roadmap](#roadmap).
+> nothing until you allow it, and stops at a monthly spending cap you set. Markdown notes with
+> folders, history and full-text search (Ctrl+K) live in the same local database, and any note can
+> go with a chat message. Sensitive actions ask first, every decision is kept in a tamper-evident
+> audit log, and everything can be exported in one ZIP. See the [user guide](docs/user-guide.md)
+> and the [roadmap](#roadmap).
 
 ---
 
@@ -23,8 +24,6 @@ Most AI apps are a chat box in front of someone else's server. OMNIA starts from
 - Local models (through [Ollama](https://ollama.com)) are a first-class option, not a fallback.
 - Cloud models are available when you want them, but each use is an explicit, informed decision.
 - Notes, chats and files stay readable and exportable in open formats.
-
-The long-term goal is a general, modular workspace rather than another chat client. V1 is deliberately much smaller (see [V1 scope](#v1-scope)).
 
 ## Core principles
 
@@ -40,27 +39,6 @@ These are fixed and every feature has to respect them.
 8. **Quality before speed.** Tests and quality gates stop unstable builds from shipping.
 9. **Pragmatic modularity.** Clear module boundaries and contracts, without separate services or processes unless there is a concrete reason.
 10. **The user stays in control.** Automation can suggest and optimise, but it cannot bypass permissions, spending limits or security settings.
-
-## Long-term vision
-
-The full product (well beyond V1) is planned to cover:
-
-| Area | What it means |
-| --- | --- |
-| **AI assistant** | Chat, Agent, Code and Research modes. Local and cloud models (Anthropic, OpenAI, Google, Ollama, OpenAI-compatible endpoints). |
-| **Model routing** | A router that chooses between local and cloud models by quality, latency, cost, privacy and available hardware, and explains its choice. Cloud escalation is only ever a proposal. |
-| **Model Hub & Provider Hub** | Manage local models, runtimes and benchmarks; manage cloud accounts, keys, prices, budgets and limits. |
-| **Multi-agent system** | A hierarchical orchestrator with specialist agents, plan approval for complex tasks, independent verification and an Agent Center to watch, pause and stop them. |
-| **Knowledge Base** | A built-in, Obsidian-inspired (but independent) system of notes, folders, links, graph, canvas and history, with full-text and semantic search. |
-| **Memory** | Separate global, project and per-agent memory. Conversations never become permanent memory automatically. |
-| **Files & editors** | Linked external folders (no copy by default), Markdown, code, spreadsheet and presentation editors, viewers for common document formats. |
-| **Research** | Web search, built-in browser, multi-source deep research with citations, site and topic monitoring. |
-| **Specialist tools** | Software development, multimedia (image, video, audio files), 3D model inspection, science and maths, study tools, calendar and tasks, personal finance. |
-| **Automations** | Trigger-action workflows, a visual editor and natural-language workflows, all subject to permissions. |
-| **Collaboration & sync** | Shared workspaces, organisations and roles, end-to-end encrypted LAN sync, with an optional personal server used as selective storage/NAS. |
-| **Security & reliability** | Capability-based permissions, sandboxing, credential vault, backups, versioning, diagnostics and safe updates. |
-
-**Explicitly out of scope for the product,** not just for V1: live voice conversation, audio/video calls, and replacing specialist software such as CAD tools or slicers.
 
 ## V1 scope
 
@@ -79,9 +57,9 @@ The V1 plan was approved on 8 December 2026.
 - Markdown notes stored in SQLite with folders, version history, a rich editor, full-text search and `.md` export.
 - A core permission model with an append-only, hash-chained audit log and a viewer.
 - No silent overwrites, a rebuildable search index, and export of all data as a ZIP (API keys excluded).
-- An unsigned Windows `.msi` installer built by CI. Code signing can come later; until then Windows SmartScreen will warn on install.
+- An unsigned Windows `.msi` installer built by CI. It is not code-signed, so Windows SmartScreen warns on install.
 
-**Not in V1** (V2 or later)
+**Not in V1**
 
 Agents and automations, Agent/Code/Research modes, web search and browser, more than one cloud provider, semantic search and knowledge graph, AI-written notes or memory, linked external folders, sync/LAN/NAS/collaboration, password manager, vault and master password, encryption at rest, tray/background/auto-update, portable build, Linux, mobile, multimedia, 3D, science, finance, calendar and study tools.
 
@@ -98,7 +76,8 @@ Every milestone must end in a working, installable build.
 | **M4 Notes & search** | Notes in SQLite with conflict-safe saving, history, the Tiptap editor, full-text search and `.md` export. |
 | **M5 Integration & release** | Attach notes to chats under the consent rules, export, first-run flow, accessibility pass, V1 release. |
 
-No dates are set yet. They will be proposed once M0 shows real velocity.
+All six are done and shipped as v1.0.0. New features now arrive as minor releases (v1.1.0,
+v1.2.0, …); the first planned is a visual, Obsidian-style map of notes and how they link.
 
 ## Technology
 
@@ -111,51 +90,46 @@ No dates are set yet. They will be proposed once M0 shows real velocity.
 | Core | Rust |
 | Structured data | SQLite, the single source of truth |
 | Full-text search | SQLite FTS5 |
-| Semantic search (after V1) | [sqlite-vec](https://github.com/asg017/sqlite-vec) |
 | Notes and documents editor | [Tiptap 3](https://tiptap.dev) (ProseMirror) |
 | Code and Markdown source editor | [CodeMirror 6](https://codemirror.net) |
 | API keys in V1 | Windows Credential Manager |
 | Local models | [Ollama](https://ollama.com) |
-| Python | Only as sandboxed sidecars, where no reasonable Rust library exists |
 | Repository | Single monorepo |
-| Platforms | Windows first, Linux later, no mobile |
+| Platform | Windows 10/11 x64 |
 
 Search indexes are always derived from SQLite. They can be rebuilt at any time and are never backed up or treated as the primary store.
 
 ### Architecture
 
-OMNIA is **one Rust process with embedded engines**. The only extra processes are sandboxed third-party code and Python sidecars.
+OMNIA is **one Rust process with embedded engines**, shown in a WebView2 window.
 
 The core is a Rust workspace of crates in four layers, with dependencies pointing downward only:
 
 | Layer | Responsibility |
 | --- | --- |
 | **Surface** | Tauri shell and the versioned command/event API the UI talks to. TypeScript types are generated from Rust. |
-| **Domain** | Notes and knowledge, chat, files, tasks, and later other areas. Domain modules never call each other directly. |
-| **Engine** | AI providers, model router and cloud-send approvals; later the agent orchestrator. |
-| **Platform** | Storage, search indexes, security and audit, credentials, sandbox, sync. |
+| **Domain** | Notes and chat. Domain modules never call each other directly. |
+| **Engine** | AI providers, model router and cloud-send approvals. |
+| **Platform** | Storage, the search index, security and audit, credentials. |
 
 A few rules hold everywhere:
 
 - The UI never touches SQLite, the filesystem or the network. It only calls the API.
-- Every action on a resource carries a capability token, minted only by the security module. A permission is checked in one place, so neither the UI nor a future agent can do anything the other could not.
+- Every action on a resource carries a capability token, minted only by the security module. A permission is checked in one place, so the UI cannot do anything the core has not allowed.
 - Only the storage module opens the database, and only one outbound HTTP client exists, which logs every request.
 
-### Security model over time
+### Security model
 
-- **V1:** data is not encrypted at rest beyond what Windows provides. The one API key lives in Windows Credential Manager.
-- **With the vault (after V1):** a master password locks the whole workspace (database, indexes and internal files), with a one-time recovery key. Existing data is encrypted in a single migration. Losing both the password and the recovery key means the data is gone; there is no backdoor.
+Data is not encrypted at rest beyond what Windows provides. The one API key lives in Windows Credential Manager.
 
 The code map, the crate names and the rules above as they apply to the code are in
 [docs/architecture.md](docs/architecture.md), the reasoning behind each choice in
 [docs/decisions.md](docs/decisions.md), and the full V1 plan in [docs/v1-plan.md](docs/v1-plan.md).
-The provisional design system is in
-[docs/design.md](docs/design.md).
+The design system, accepted for V1, is in [docs/design.md](docs/design.md).
 
 ### Still open
 
-- Visual design direction: [docs/design.md](docs/design.md) holds a provisional proposal that
-  has not been reviewed yet.
+- Wordmark and app icon are placeholders.
 
 ## How the project will be built
 
@@ -167,9 +141,10 @@ The provisional design system is in
 
 ## Try it
 
-Builds are published as pre-releases on the [Releases page](https://github.com/Minifire1/omnia/releases).
+Builds are published on the [Releases page](https://github.com/Minifire1/omnia/releases).
 
-**What you will see.** OMNIA 0.5 (milestone M4) is a chat app that is local first. It finds
+**What you will see.** OMNIA 1.0 is a chat and notes app that is local first. The first start
+shows a short welcome page that checks Ollama for you. It finds
 [Ollama](https://ollama.com) on your PC, lists the models you have installed, and lets you chat
 with any of them: replies stream in, you can stop them, and conversations are saved so you can
 search, rename and delete them later. Reasoning from thinking models such as `qwen3` is kept
@@ -190,9 +165,32 @@ restored. Ctrl+K searches the words of every note from anywhere in the app. A no
 all notes can be exported as `.md` files. Deleted notes go to a trash first; deleting them for good
 asks.
 
-**Before you start,** install [Ollama](https://ollama.com/download) and at least one model, for
-example `ollama pull qwen3:8b` in a terminal. If Ollama listens somewhere other than
+Notes and chat work together: "Attach note" in the message box (or "Ask in chat" on a note) sends
+notes with your message, and each message keeps the version it was sent with. Any finished reply
+can be saved as a note. Settings → Your data exports everything (database copy, notes as Markdown,
+transcripts, audit log) as one ZIP, and Settings → Diagnostics checks the database, the search
+index and the audit log and can save a report with the logs for a bug report. A short
+[user guide](docs/user-guide.md) covers all of it.
+
+**Before you start,** install [Ollama](https://ollama.com/download) and at least one model (see
+below), for example `ollama pull qwen3:8b` in a terminal. If Ollama listens somewhere other than
 `127.0.0.1:11434`, set the address in OMNIA's Settings (only addresses on this PC are accepted).
+
+**Which model to install.** A model runs fast when it fits in your graphics card's memory (VRAM):
+roughly its download size plus 1–2 GB. One that does not fit still works, partly on the CPU, but
+replies come much more slowly. Recommended (checked December 2026):
+
+| Your PC | Model | Download | Command |
+| --- | --- | --- | --- |
+| No dedicated GPU, or under 6 GB of VRAM | Qwen3 4B | 2.5 GB | `ollama pull qwen3:4b` |
+| 8–12 GB of VRAM (for example an RTX 3060) | **Qwen3 8B** (the default suggestion) | 5.2 GB | `ollama pull qwen3:8b` |
+| 12 GB of VRAM, second opinion | Gemma 4 12B | 7.7 GB | `ollama pull gemma4:12b` |
+| 24 GB of VRAM | Qwen3.8 27B | 18 GB | `ollama pull qwen3.8:27b` |
+
+Qwen3 models think before they answer; OMNIA shows that reasoning in a collapsed section. You can
+install several and pick one per conversation. OMNIA uses text only, so a model's image or audio
+abilities are not used in V1. Check each model's licence on its [Ollama page](https://ollama.com/library)
+if that matters for your use.
 
 **Install it** (Windows 10/11 x64):
 

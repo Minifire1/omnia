@@ -16,6 +16,7 @@ import { PermissionsSettings } from "../permissions/PermissionsSettings";
 import type { CloudCheck } from "../shell/cloud";
 import type { OllamaCheck } from "../shell/ollama";
 import { CloudSettings } from "./CloudSettings";
+import { DataExportSettings, DiagnosticsSettings } from "./DataSettings";
 import { SectionFrame } from "./SectionFrame";
 
 const THEMES: { value: ThemePreference; label: string }[] = [
@@ -98,6 +99,10 @@ export function SettingsSection({
       <PermissionsSettings />
 
       <AuditLog chain={info.auditChain} onChainChecked={onChainChecked} />
+
+      <DataExportSettings />
+
+      <DiagnosticsSettings />
 
       <div className="group">
         <h2 className="group-title">About this installation</h2>

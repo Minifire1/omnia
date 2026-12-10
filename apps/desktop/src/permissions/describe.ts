@@ -27,6 +27,8 @@ export function actionTitle(action: string): string {
       return "Delete a note";
     case "folder.delete":
       return "Delete a notes folder";
+    case "note.share":
+      return "Send a note to a model";
     default:
       return action;
   }

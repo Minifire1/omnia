@@ -1,7 +1,7 @@
 {
   "name": "@omnia/desktop",
   "private": true,
-  "version": "0.5.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,7 +10,7 @@
     "lint": "eslint . --max-warnings 0",
     "test": "vitest run",
     "check": "pnpm typecheck && pnpm lint && pnpm test",
-    "e2e": "node --test --test-concurrency=1 e2e/shell.test.js e2e/chat.test.js e2e/permissions.test.js e2e/cloud.test.js e2e/notes.test.js",
+    "e2e": "node --test --test-concurrency=1 e2e/shell.test.js e2e/chat.test.js e2e/permissions.test.js e2e/cloud.test.js e2e/notes.test.js e2e/m5.test.js",
     "tauri": "tauri"
   },
   "dependencies": {
@@ -42,6 +42,7 @@
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",
+    "axe-core": "4.14.1",
     "eslint": "10.16.0",
     "eslint-plugin-react-hooks": "7.1.1",
     "globals": "17.15.0",

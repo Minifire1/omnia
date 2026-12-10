@@ -53,7 +53,7 @@ fn the_main_window_can_use_the_command_api() {
     let main = window(&app, "main");
 
     let info = invoke(&main, APP_ORIGIN, "app_info", json!({})).expect("app_info is allowed");
-    assert_eq!(info["schemaVersion"], 5);
+    assert_eq!(info["schemaVersion"], 6);
     assert_eq!(info["auditChain"]["intact"], true);
 
     let prefs = invoke(&main, APP_ORIGIN, "set_theme", json!({ "theme": "dark" })).expect("set_theme is allowed");
@@ -189,6 +189,7 @@ fn cloud_requests_and_cap_raises_cannot_skip_the_question() {
         "provider": "anthropic",
         "model": "claude-opus-5-5",
         "text": "hello",
+        "notes": [],
         "exclude": [],
         "onEvent": "__CHANNEL__:1",
     });

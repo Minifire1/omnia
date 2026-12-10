@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/kernel", "crates/store", "crates/security", "crates/ai", "crates/chat", "crates/knowledge", "crates/api", "apps/desktop/src-tauri"]
 
 [workspace.package]
-version = "0.5.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.92"
 publish = false
@@ -41,6 +41,9 @@ tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 ts-rs = "12"
+# The full data export and the diagnostic report are ZIP files (M5). Only
+# Deflate is compiled in, with the pure-Rust zlib-rs backend.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -67,6 +67,12 @@ export function CloudConsentView({ consent, excluded, onToggle, edited }: Props)
                   />
                   <span className="label consent-who">{m.id === null ? "New" : m.role === "user" ? "You" : "Reply"}</span>
                 </label>
+                {m.attachments.length > 0 && (
+                  <p className="consent-attachments mono">
+                    With {m.attachments.length === 1 ? "the note" : "the notes"}{" "}
+                    {m.attachments.map((t) => `“${t}”`).join(", ")}, in full below
+                  </p>
+                )}
                 <p className="consent-text">{m.text}</p>
               </li>
             );

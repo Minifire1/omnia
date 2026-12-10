@@ -7,6 +7,7 @@
 mod audit;
 mod conversations;
 mod grants;
+mod maintenance;
 mod migrations;
 mod notes;
 mod search;
@@ -21,8 +22,9 @@ use std::sync::{Mutex, MutexGuard};
 use rusqlite::{Connection, OpenFlags};
 
 pub use audit::{AuditQuery, AuditRow, GENESIS_HASH, NewAuditRow};
-pub use conversations::{ConversationRow, MessageOutcome, MessageRole, MessageRow, MessageStatus};
+pub use conversations::{AttachmentRow, ConversationRow, MessageOutcome, MessageRole, MessageRow, MessageStatus};
 pub use grants::GrantRow;
+pub use maintenance::StoreCounts;
 pub use migrations::LATEST_SCHEMA_VERSION;
 pub use notes::{FolderRow, NoteRow, NoteSummaryRow, NoteVersionRow, SaveNote, SaveOutcome};
 pub use search::{IndexStatus, SearchRow, fts_query};

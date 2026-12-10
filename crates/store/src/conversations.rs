@@ -56,6 +56,19 @@ pub struct MessageRow {
     pub provider: Option<String>,
     /// Why the router sent the reply where it did, in one line.
     pub route_reason: Option<String>,
+    /// Copies of the notes attached to a user's message, in order. Filled
+    /// by [`Store::messages`], [`Store::message`] and
+    /// [`Store::insert_message_with_attachments`]; empty elsewhere.
+    pub attachments: Vec<AttachmentRow>,
+}
+
+/// A note attached to a message, as it was when the message was sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentRow {
+    pub note_id: String,
+    pub title: String,
+    pub revision: i64,
+    pub body: String,
 }
 
 /// The final state of a reply.
@@ -135,7 +148,25 @@ fn message_row(row: &Row<'_>) -> rusqlite::Result<MessageRow> {
         created_at: row.get(11)?,
         provider: row.get(12)?,
         route_reason: row.get(13)?,
+        attachments: Vec::new(),
     })
+}
+
+fn attachment_row(row: &Row<'_>, first: usize) -> rusqlite::Result<AttachmentRow> {
+    Ok(AttachmentRow {
+        note_id: row.get(first)?,
+        title: row.get(first + 1)?,
+        revision: row.get(first + 2)?,
+        body: row.get(first + 3)?,
+    })
+}
+
+fn attachments_of(conn: &rusqlite::Connection, message_id: &str) -> rusqlite::Result<Vec<AttachmentRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT note_id, title, revision, body FROM message_attachments WHERE message_id = ?1 ORDER BY position",
+    )?;
+    let rows = stmt.query_map([message_id], |r| attachment_row(r, 0))?;
+    rows.collect()
 }
 
 /// Escapes `%`, `_` and `\` so a search for "100%" matches literally.
@@ -212,12 +243,40 @@ impl Store {
         Ok(self.conn().execute("DELETE FROM conversations WHERE id = ?1", [id])? > 0)
     }
 
+    /// The conversation's messages in order, with their attachments.
     pub fn messages(&self, conversation_id: &str) -> Result<Vec<MessageRow>> {
         let conn = self.conn();
         let mut stmt =
             conn.prepare(&format!("SELECT {MESSAGE_COLUMNS} FROM messages WHERE conversation_id = ?1 ORDER BY rowid"))?;
-        let rows = stmt.query_map([conversation_id], message_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut rows: Vec<MessageRow> =
+            stmt.query_map([conversation_id], message_row)?.collect::<rusqlite::Result<_>>()?;
+        let mut stmt = conn.prepare(
+            "SELECT a.message_id, a.note_id, a.title, a.revision, a.body
+             FROM message_attachments a JOIN messages m ON m.id = a.message_id
+             WHERE m.conversation_id = ?1
+             ORDER BY a.message_id, a.position",
+        )?;
+        let attachments = stmt.query_map([conversation_id], |r| Ok((r.get::<_, String>(0)?, attachment_row(r, 1)?)))?;
+        for found in attachments {
+            let (message_id, attachment) = found?;
+            if let Some(row) = rows.iter_mut().find(|m| m.id == message_id) {
+                row.attachments.push(attachment);
+            }
+        }
+        Ok(rows)
+    }
+
+    /// One message with its attachments.
+    pub fn message(&self, id: &str) -> Result<Option<MessageRow>> {
+        let conn = self.conn();
+        let Some(mut row) = conn
+            .query_row(&format!("SELECT {MESSAGE_COLUMNS} FROM messages WHERE id = ?1"), [id], message_row)
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        row.attachments = attachments_of(&conn, id)?;
+        Ok(Some(row))
     }
 
     /// Adds a message and marks the conversation as just active.
@@ -230,14 +289,40 @@ impl Store {
         model: Option<&str>,
         status: MessageStatus,
     ) -> Result<MessageRow> {
+        self.insert_message_with_attachments(id, conversation_id, role, content, model, status, &[])
+    }
+
+    /// Adds a message together with copies of the notes attached to it, in
+    /// one transaction, and marks the conversation as just active.
+    // Each argument is one column of the new row.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_message_with_attachments(
+        &self,
+        id: &str,
+        conversation_id: &str,
+        role: MessageRole,
+        content: &str,
+        model: Option<&str>,
+        status: MessageStatus,
+        attachments: &[AttachmentRow],
+    ) -> Result<MessageRow> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         tx.execute(
             "INSERT INTO messages (id, conversation_id, role, content, model, status) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![id, conversation_id, role.as_str(), content, model, status.as_str()],
         )?;
+        for (position, a) in attachments.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO message_attachments (message_id, position, note_id, title, revision, body)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, position as i64, a.note_id, a.title, a.revision, a.body],
+            )?;
+        }
         tx.execute(&format!("UPDATE conversations SET updated_at = {NOW} WHERE id = ?1"), [conversation_id])?;
-        let row = tx.query_row(&format!("SELECT {MESSAGE_COLUMNS} FROM messages WHERE id = ?1"), [id], message_row)?;
+        let mut row =
+            tx.query_row(&format!("SELECT {MESSAGE_COLUMNS} FROM messages WHERE id = ?1"), [id], message_row)?;
+        row.attachments = attachments_of(&tx, id)?;
         tx.commit()?;
         Ok(row)
     }
@@ -376,6 +461,39 @@ mod tests {
         assert!(store.delete_conversation("c1").unwrap());
         assert!(store.messages("c1").unwrap().is_empty());
         assert!(!store.delete_conversation("c1").unwrap());
+    }
+
+    #[test]
+    fn attachments_are_kept_with_their_message_in_order() {
+        let store = store_with_conversation();
+        let note = |id: &str, title: &str| AttachmentRow {
+            note_id: id.into(),
+            title: title.into(),
+            revision: 2,
+            body: format!("Body of {title}"),
+        };
+        let sent = store
+            .insert_message_with_attachments(
+                "m1",
+                "c1",
+                MessageRole::User,
+                "Compare these",
+                None,
+                MessageStatus::Complete,
+                &[note("n2", "Second"), note("n1", "First")],
+            )
+            .unwrap();
+        assert_eq!(sent.attachments.iter().map(|a| a.title.as_str()).collect::<Vec<_>>(), ["Second", "First"]);
+        store.insert_message("m2", "c1", MessageRole::Assistant, "Done", None, MessageStatus::Complete).unwrap();
+
+        let messages = store.messages("c1").unwrap();
+        assert_eq!(messages[0].attachments, sent.attachments);
+        assert!(messages[1].attachments.is_empty());
+        assert_eq!(store.message("m1").unwrap().unwrap().attachments.len(), 2);
+        assert_eq!(store.message("missing").unwrap(), None);
+
+        assert!(store.delete_conversation("c1").unwrap());
+        assert_eq!(store.message("m1").unwrap(), None);
     }
 
     #[test]

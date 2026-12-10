@@ -9,4 +9,8 @@ ollamaUrl: string,
 /**
  * The model last used to send a message; new conversations start with it.
  */
-defaultModel: string | null, };
+defaultModel: string | null, 
+/**
+ * False until the welcome screen has been closed once (M5).
+ */
+welcomeDone: boolean, };

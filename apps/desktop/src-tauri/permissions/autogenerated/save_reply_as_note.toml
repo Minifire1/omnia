@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-save-reply-as-note"
+description = "Enables the save_reply_as_note command without any pre-configured scope."
+commands.allow = ["save_reply_as_note"]
+
+[[permission]]
+identifier = "deny-save-reply-as-note"
+description = "Denies the save_reply_as_note command without any pre-configured scope."
+commands.deny = ["save_reply_as_note"]

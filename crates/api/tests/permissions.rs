@@ -15,7 +15,7 @@ async fn api_with_conversation(tmp: &tempfile::TempDir) -> (Api, omnia_ai::testi
     let mock = omnia_ai::testing::MockOllama::start().await;
     let api = Api::open(dir(tmp), "0.0.0-test").unwrap();
     api.set_ollama_url(mock.url().as_str()).unwrap();
-    let reply = api.send_message(None, "ollama", "qwen3:8b", PLANTED, &[], |_| {}).await.unwrap();
+    let reply = api.send_message(None, "ollama", "qwen3:8b", PLANTED, &[], &[], |_| {}).await.unwrap();
     (api, mock, reply.conversation_id)
 }
 
@@ -60,9 +60,10 @@ async fn deleting_asks_and_a_denial_keeps_the_conversation() {
 async fn a_standing_grant_skips_the_question_until_it_is_revoked() {
     let tmp = tempfile::tempdir().unwrap();
     let (api, _mock, first) = api_with_conversation(&tmp).await;
-    let second = api.send_message(None, "ollama", "qwen3:8b", "another", &[], |_| {}).await.unwrap().conversation_id;
+    let second =
+        api.send_message(None, "ollama", "qwen3:8b", "another", &[], &[], |_| {}).await.unwrap().conversation_id;
     let third =
-        api.send_message(None, "ollama", "qwen3:8b", "and one more", &[], |_| {}).await.unwrap().conversation_id;
+        api.send_message(None, "ollama", "qwen3:8b", "and one more", &[], &[], |_| {}).await.unwrap().conversation_id;
 
     let request = approval(api.delete_conversation(&first).unwrap_err());
     let grant = api.answer_approval(&request.id, ApprovalAnswer::Allow { scope: Scope::Always }).unwrap().unwrap();
@@ -110,7 +111,7 @@ async fn every_decision_is_recorded_without_message_text() {
         ]
     );
     // Sending again with the same model does not record a settings change.
-    api.send_message(Some(&id), "ollama", "qwen3:8b", PLANTED, &[], |_| {}).await.unwrap();
+    api.send_message(Some(&id), "ollama", "qwen3:8b", PLANTED, &[], &[], |_| {}).await.unwrap();
     assert_eq!(audit(&api).len(), 5);
 
     let page = api.audit_log(AuditFilter { action: Some("provider.send".into()), ..Default::default() }).unwrap();
