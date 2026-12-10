@@ -4,14 +4,15 @@
 
 OMNIA brings an AI assistant, a personal knowledge base and everyday working tools into one desktop app. It runs on your PC, works offline with local models, and never sends your data to a cloud provider without asking you first and showing exactly what will be sent.
 
-> **Status: early development (v0.5, milestone M4).**
+> **Status: V1 (v1.0.0).** All six V1 milestones are done.
 > You can chat with the models installed in your local [Ollama](https://ollama.com), fully offline,
 > with conversations saved on your PC. With your own Anthropic API key you can also use Claude:
 > before every cloud message OMNIA shows exactly what would be sent and what it may cost, sends
-> nothing until you allow it, and stops at a monthly spending cap you set. Sensitive actions ask
-> for your approval first, and every decision is kept in a tamper-evident audit log you can view
-> and export in Settings. Markdown notes with folders, history and full-text search (Ctrl+K) are
-> kept in the same local database. See the [roadmap](#roadmap).
+> nothing until you allow it, and stops at a monthly spending cap you set. Markdown notes with
+> folders, history and full-text search (Ctrl+K) live in the same local database, and any note can
+> go with a chat message. Sensitive actions ask first, every decision is kept in a tamper-evident
+> audit log, and everything can be exported in one ZIP. See the [user guide](docs/user-guide.md)
+> and the [roadmap](#roadmap).
 
 ---
 
@@ -98,7 +99,8 @@ Every milestone must end in a working, installable build.
 | **M4 Notes & search** | Notes in SQLite with conflict-safe saving, history, the Tiptap editor, full-text search and `.md` export. |
 | **M5 Integration & release** | Attach notes to chats under the consent rules, export, first-run flow, accessibility pass, V1 release. |
 
-No dates are set yet. They will be proposed once M0 shows real velocity.
+All six are done and shipped as v1.0.0. New features now arrive as minor releases (v1.1.0,
+v1.2.0, …); the first planned is a visual, Obsidian-style map of notes and how they link.
 
 ## Technology
 
@@ -149,13 +151,11 @@ A few rules hold everywhere:
 The code map, the crate names and the rules above as they apply to the code are in
 [docs/architecture.md](docs/architecture.md), the reasoning behind each choice in
 [docs/decisions.md](docs/decisions.md), and the full V1 plan in [docs/v1-plan.md](docs/v1-plan.md).
-The provisional design system is in
-[docs/design.md](docs/design.md).
+The design system, accepted for V1, is in [docs/design.md](docs/design.md).
 
 ### Still open
 
-- Visual design direction: [docs/design.md](docs/design.md) holds a provisional proposal that
-  has not been reviewed yet.
+- Wordmark and app icon are placeholders.
 
 ## How the project will be built
 
@@ -167,9 +167,10 @@ The provisional design system is in
 
 ## Try it
 
-Builds are published as pre-releases on the [Releases page](https://github.com/Minifire1/omnia/releases).
+Builds are published on the [Releases page](https://github.com/Minifire1/omnia/releases).
 
-**What you will see.** OMNIA 0.5 (milestone M4) is a chat app that is local first. It finds
+**What you will see.** OMNIA 1.0 is a chat and notes app that is local first. The first start
+shows a short welcome page that checks Ollama for you. It finds
 [Ollama](https://ollama.com) on your PC, lists the models you have installed, and lets you chat
 with any of them: replies stream in, you can stop them, and conversations are saved so you can
 search, rename and delete them later. Reasoning from thinking models such as `qwen3` is kept
@@ -189,6 +190,13 @@ Ctrl+S), grouped in nested folders and kept with their history, so any earlier v
 restored. Ctrl+K searches the words of every note from anywhere in the app. A note, a folder or
 all notes can be exported as `.md` files. Deleted notes go to a trash first; deleting them for good
 asks.
+
+Notes and chat work together: "Attach note" in the message box (or "Ask in chat" on a note) sends
+notes with your message, and each message keeps the version it was sent with. Any finished reply
+can be saved as a note. Settings → Your data exports everything (database copy, notes as Markdown,
+transcripts, audit log) as one ZIP, and Settings → Diagnostics checks the database, the search
+index and the audit log and can save a report with the logs for a bug report. A short
+[user guide](docs/user-guide.md) covers all of it.
 
 **Before you start,** install [Ollama](https://ollama.com/download) and at least one model, for
 example `ollama pull qwen3:8b` in a terminal. If Ollama listens somewhere other than

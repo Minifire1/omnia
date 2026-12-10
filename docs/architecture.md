@@ -361,3 +361,75 @@ user's own window can call the commands.
   typing. Saves that change nothing write no row. If this proves too noisy, a later milestone can
   fold them like versions.
 
+
+## Integration (M5)
+
+M5 joins chat and notes, and adds the pieces a 1.0 needs: a full export, diagnostics and a first
+start. Schema 6, API 6.
+
+- **Notes attached to a message.** The composer's "Attach note" opens the Ctrl+K picker in an
+  attach mode (recent notes before anything is typed); "Ask in chat" on a note starts a new
+  conversation with that note attached. Up to 10 notes go with one message, and the text sent
+  (notes plus message) is capped at 1,000,000 characters. `send_message` takes the note ids; the
+  core reads each note, refuses one in the trash or missing, and stores a **snapshot** of its
+  title, revision and text with the message in `message_attachments` (deleted with the message).
+  The model sees each note before the message as
+  `<note title="…">` text `</note>`, with `&`, `"` and `<` in the title escaped. Later turns send
+  the same snapshot as part of the history, so editing the note afterwards never changes what a
+  conversation already said. The transcript lists the notes each message carried (title and
+  revision), and each opens the note.
+- **Consent for notes.** Sharing a note with a model is its own action, `note.share` (user
+  ordinary, assistant forbidden), authorized once per note and send, so the audit log shows which
+  note ids went to which conversation. For a local model this happens when the send starts. For
+  Claude the consent screen names the attached notes and shows them in full inside the request
+  body, and `note.share` is recorded only after that exact request is allowed; changing a note
+  between asking and allowing changes the body, so the approval no longer matches and OMNIA asks
+  again (the M3 digest rule).
+- **Save a reply as a note.** A finished or stopped assistant reply with text has "Save as note":
+  a new note outside any folder, titled after the conversation, with the reply's Markdown as its
+  text. It is a `note.write` like any other new note.
+- **Full export** (Settings → Your data → "Export everything"). `data.export` with resource `all`
+  (sensitive, asks). One ZIP in `exports/omnia-export-<date-time>.zip` with:
+  `README.txt`; `omnia.db`, a consistent copy made with `VACUUM INTO` (it opens in any SQLite
+  tool and can replace the live database to restore); `notes/<folders>/<title>.md` for every note
+  not in the trash; `conversations/<date> <title>.md` transcripts that name attached notes;
+  `audit-log.csv`; and `manifest.json` (format `omnia-export-v1`, app and schema version, counts,
+  and each file's size and BLAKE3 hash). Provider keys live in Windows Credential Manager and are
+  never included. A refused export writes nothing; a failed one removes its partial files.
+- **Diagnostics** (Settings → Diagnostics). "Run checks" reads only: SQLite `quick_check`, the
+  search index state, the audit chain verification, Ollama's status, whether a cloud key is saved
+  (not the key), the cap, file sizes and row counts. It needs no permission because it returns no
+  content. "Save report with logs" is a `data.export` with resource `diagnostics`: a ZIP with
+  `report.txt` and the daily logs, with the Windows profile path replaced by `%USERPROFILE%`, for
+  attaching to a bug report.
+- **First start.** Until `app.welcome_done` is set, the app opens on a welcome page instead of the
+  shell: what OMNIA does and does not do, whether Ollama is reachable (with the install and
+  `ollama pull qwen3:8b` steps when it is not), the theme, and that Claude is optional. "Start
+  using OMNIA" or "Open Settings" records it once (`finish_welcome`, an ordinary settings write).
+- **Accessibility.** Every screen is scanned with axe-core: in Vitest on each run (jsdom, no
+  colour contrast) and inside the real WebView2 in the e2e suite (every rule, light and dark).
+  Windows High Contrast is handled with a `forced-colors` block so state shown by colour alone
+  (current section, selected row, pressed toggle) keeps a visible marker. Ctrl + / Ctrl − / Ctrl 0
+  zoom the window (`zoomHotkeysEnabled`).
+
+| Action          | Subject `user` | Subject `assistant` |
+| --------------- | -------------- | ------------------- |
+| `note.share`    | ordinary       | forbidden           |
+| `data.export` (resource `all` or `diagnostics`) | sensitive | sensitive |
+
+## Choices made in M5
+
+- **A snapshot per message instead of a live link to the note.** A conversation is a record of
+  what was said; replaying it with today's note text would make old replies answer a question
+  they were never asked, and would send changed text to a cloud model under an old approval.
+- **Notes before the message, in plain tags.** Small local models follow "context, then
+  question" more reliably, and the tags make where a note ends unambiguous. No system prompt is
+  added.
+- **`note.share` as its own action** rather than reusing `provider.send`: the audit log can then
+  answer "which notes have ever left this PC" by note id.
+- **The saved reply note has no footer** linking back to the conversation; the text is the
+  reply's own Markdown, so editing it does not fight with generated lines.
+- **`VACUUM INTO` for the database copy** rather than copying the file: it is consistent while
+  the app runs and leaves out free pages and the WAL.
+- **Diagnostics hide the profile path** but keep the rest of the paths, which are needed to tell
+  where the data folder is.

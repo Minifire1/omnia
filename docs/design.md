@@ -1,9 +1,9 @@
 # Design system
 
-Status: **provisional, written in M0.** The visual direction is still open and the owner has not
-reviewed it yet. These tokens exist so that the first real screens (M1 chat, M4 notes) are built
-on one consistent base. Changing the direction means changing `apps/desktop/src/styles/tokens.css`
-and this file, not individual components.
+Status: **accepted for V1** (owner, 10 Dec 2026). Written in M0 as a proposal; v1.0.0 ships
+with this paper/graphite + oxide direction as it is, and restyles can come in later v1.x releases.
+Changing the direction means changing `apps/desktop/src/styles/tokens.css` and this file, not
+individual components.
 
 ## Direction: a workbench, not a dashboard
 
@@ -142,6 +142,26 @@ rendered screens with a tool.
   borderless input, then results as ruled rows: title, mono folder and date, and a snippet.
   Matched word starts are marked with the accent wash. The selected row gets the accent bar.
 
+## Patterns in M5 (integration)
+
+- **Attached notes** sit above the message box as a ruled list of chips: the note title and a
+  quiet × "Remove the note …". "Attach note" is a quiet button beside the send hint, which counts
+  the notes going with the message. The picker is the Ctrl+K sheet titled "Attach a note".
+- **In the transcript** a user message lists "Notes sent with this message" under it in the mono
+  size: each title is a link-style button with "rev N" after it. A finished reply has a quiet
+  "Save as note"; once saved, a status line with the left bar says so and offers "Open note".
+- **Consent** names attached notes in one line above the request ("With the note “…”, in full
+  below"); the notes themselves are inside the request body shown underneath.
+- **Welcome** is a full page, not a modal: a mono version label, the heading, three short promises in a
+  ruled list, then the Ollama check, the theme choice and a note that Claude is optional, ending
+  with one primary and one quiet button. It never reappears once passed.
+- **Your data and Diagnostics** are Settings groups like the others. Results are mono status
+  lines; diagnostics facts are a two-column `dl` with problems in the danger colour, and the full
+  report text in a closed `details`.
+- **High Contrast (forced colours):** markers drawn only in colour (the 2px accent bars and
+  underlines) are redrawn with system colours (`Highlight`, `CanvasText`), so the current section,
+  the selected row and pressed toggles stay visible.
+
 ## Keyboard
 
 - `Ctrl+1` Chat, `Ctrl+2` Notes, `Ctrl+3` Settings. Jumping by shortcut moves focus to the section
@@ -152,8 +172,8 @@ rendered screens with a tool.
 - Chat: `Ctrl+N` new conversation, `Enter` send, `Shift+Enter` new line, `Esc` in the message box
   stops the reply, `Esc` while renaming cancels.
 - Tab order follows reading order: sidebar sections top to bottom, then the page.
+- `Ctrl +`, `Ctrl −` and `Ctrl 0` zoom the whole window.
 
 ## Open questions for the owner
 
-- Is the paper/graphite + oxide direction right for OMNIA, or should it go somewhere else?
 - Wordmark and app icon are placeholders (the icon is `apps/desktop/src-tauri/icons/source.svg`).
