@@ -76,6 +76,16 @@ const EFFECTS: &[(&str, Effect)] = &[
     ("trash_note", Audited("note.write")),
     ("restore_note", Audited("note.write")),
     ("empty_trash", Audited("note.delete")),
+    ("finish_welcome", Audited("settings.write")),
+    ("save_reply_as_note", Audited("note.write")),
+    ("export_all_data", Audited("data.export")),
+    (
+        "diagnostics",
+        Exempt(
+            "reads the database, file sizes and the local Ollama's status; writes nothing and sends no user content",
+        ),
+    ),
+    ("save_diagnostics", Audited("data.export")),
 ];
 
 /// The command names declared in build.rs.
@@ -89,7 +99,7 @@ fn declared_commands() -> Vec<String> {
 #[test]
 fn every_declared_command_is_classified() {
     let declared = declared_commands();
-    assert!(declared.len() >= 47, "parsed {declared:?}");
+    assert!(declared.len() >= 52, "parsed {declared:?}");
     for name in &declared {
         assert!(EFFECTS.iter().any(|(n, _)| n == name), "{name} is not classified in EFFECTS");
     }
@@ -113,8 +123,8 @@ async fn every_sensitive_command_records_a_decision() {
     let api = Api::open_with(DataDir::at(tmp.path()), "0.0.0-test", CloudConfig::in_memory(cloud.url())).unwrap();
     let url = mock.url().as_str().to_owned();
     api.set_ollama_url(&url).unwrap();
-    let id = api.send_message(None, "ollama", "qwen3:8b", "setup", &[], |_| {}).await.unwrap().conversation_id;
-    let spare = api.send_message(None, "ollama", "qwen3:8b", "spare", &[], |_| {}).await.unwrap().conversation_id;
+    let id = api.send_message(None, "ollama", "qwen3:8b", "setup", &[], &[], |_| {}).await.unwrap().conversation_id;
+    let spare = api.send_message(None, "ollama", "qwen3:8b", "spare", &[], &[], |_| {}).await.unwrap().conversation_id;
 
     for (name, effect) in EFFECTS {
         let Audited(action) = effect else { continue };
@@ -122,7 +132,9 @@ async fn every_sensitive_command_records_a_decision() {
         match *name {
             "set_theme" => drop(api.set_theme(omnia_api::ThemePreference::Dark).unwrap()),
             "set_ollama_url" => drop(api.set_ollama_url(&url).unwrap()),
-            "send_message" => drop(api.send_message(Some(&id), "ollama", "qwen3:8b", "hi", &[], |_| {}).await.unwrap()),
+            "send_message" => {
+                drop(api.send_message(Some(&id), "ollama", "qwen3:8b", "hi", &[], &[], |_| {}).await.unwrap())
+            }
             "retry_reply" => drop(api.retry_reply(&id, None, None, &[], |_| {}).await),
             "set_conversation_model" => drop(api.set_conversation_model(&id, "ollama", "gemma3:4b").unwrap()),
             "save_anthropic_key" => drop(api.save_anthropic_key(omnia_ai::testing::MockAnthropic::KEY).await.unwrap()),
@@ -204,6 +216,22 @@ async fn every_sensitive_command_records_a_decision() {
                 let request = api.export_notes(None).unwrap_err().approval.unwrap();
                 api.answer_approval(&request.id, ApprovalAnswer::Allow { scope: Scope::Once }).unwrap();
                 api.export_notes(None).unwrap();
+            }
+            "finish_welcome" => drop(api.finish_welcome().unwrap()),
+            "save_reply_as_note" => {
+                let reply =
+                    api.send_message(Some(&id), "ollama", "qwen3:8b", "save me", &[], &[], |_| {}).await.unwrap();
+                api.save_reply_as_note(&reply.id, None).unwrap();
+            }
+            "export_all_data" => {
+                let request = api.export_all_data().unwrap_err().approval.unwrap();
+                api.answer_approval(&request.id, ApprovalAnswer::Allow { scope: Scope::Once }).unwrap();
+                api.export_all_data().unwrap();
+            }
+            "save_diagnostics" => {
+                let request = api.save_diagnostics().await.unwrap_err().approval.unwrap();
+                api.answer_approval(&request.id, ApprovalAnswer::Allow { scope: Scope::Once }).unwrap();
+                api.save_diagnostics().await.unwrap();
             }
             "export_audit_log" => {
                 let request = api.export_audit_log().unwrap_err().approval.unwrap();

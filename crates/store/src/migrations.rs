@@ -184,6 +184,23 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
           ) STRICT;
           CREATE INDEX note_versions_by_note ON note_versions (note_id, saved_at_ms);",
     },
+    Migration {
+        version: 6,
+        name: "message_attachments",
+        // Notes attached to a message (M5). Each row is a copy of the note as
+        // it was sent, so the conversation's history stays the same when the
+        // note is edited or deleted later; note_id therefore has no foreign
+        // key. Deleting the message (or its conversation) deletes the copies.
+        sql: "CREATE TABLE message_attachments (
+              message_id TEXT NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+              position   INTEGER NOT NULL,
+              note_id    TEXT NOT NULL,
+              title      TEXT NOT NULL,
+              revision   INTEGER NOT NULL,
+              body       TEXT NOT NULL,
+              PRIMARY KEY (message_id, position)
+          ) STRICT;",
+    },
 ];
 
 /// The schema version this build of OMNIA writes.
@@ -251,6 +268,7 @@ mod tests {
         assert!(table_exists(&conn, "notes"));
         assert!(table_exists(&conn, "note_versions"));
         assert!(table_exists(&conn, "folders"));
+        assert!(table_exists(&conn, "message_attachments"));
     }
 
     #[test]
@@ -291,12 +309,53 @@ mod tests {
         tx.execute("INSERT INTO conversations (id, title, model) VALUES ('c1', 'Old chat', 'qwen3:8b')", []).unwrap();
         tx.commit().unwrap();
 
-        assert_eq!(migrate(&mut conn).unwrap(), 1);
+        assert_eq!(migrate(&mut conn).unwrap(), LATEST_SCHEMA_VERSION - 4);
         let title: String =
             conn.query_row("SELECT title FROM conversations WHERE id = 'c1'", [], |r| r.get(0)).unwrap();
         assert_eq!(title, "Old chat");
         let notes: i64 = conn.query_row("SELECT count(*) FROM notes", [], |r| r.get(0)).unwrap();
         assert_eq!(notes, 0);
+    }
+
+    #[test]
+    fn upgrades_a_version_5_database_keeping_notes_and_messages() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        let tx = conn.transaction().unwrap();
+        for m in &MIGRATIONS[..5] {
+            tx.execute_batch(m.sql).unwrap();
+        }
+        tx.pragma_update(None, "user_version", 5).unwrap();
+        tx.execute("INSERT INTO conversations (id, title, model) VALUES ('c1', 'Old chat', 'qwen3:8b')", []).unwrap();
+        tx.execute(
+            "INSERT INTO messages (id, conversation_id, role, content, status) VALUES ('m1', 'c1', 'user', 'Hi', 'complete')",
+            [],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO notes (id, title, body, revision, created_at_ms, updated_at_ms)
+             VALUES ('n1', 'Kept', 'Body', 3, 1, 2)",
+            [],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+
+        assert_eq!(migrate(&mut conn).unwrap(), 1);
+        let (title, revision): (String, i64) = conn
+            .query_row("SELECT title, revision FROM notes WHERE id = 'n1'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((title.as_str(), revision), ("Kept", 3));
+        let content: String = conn.query_row("SELECT content FROM messages WHERE id = 'm1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(content, "Hi");
+        conn.execute(
+            "INSERT INTO message_attachments (message_id, position, note_id, title, revision, body)
+             VALUES ('m1', 0, 'n1', 'Kept', 3, 'Body')",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM conversations WHERE id = 'c1'", []).unwrap();
+        let left: i64 = conn.query_row("SELECT count(*) FROM message_attachments", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0, "attachments go with their message");
     }
 
     #[test]

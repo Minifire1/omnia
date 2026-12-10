@@ -49,6 +49,8 @@ pub struct Preferences {
     pub ollama_url: String,
     /// The model last used to send a message; new conversations start with it.
     pub default_model: Option<String>,
+    /// False until the welcome screen has been closed once (M5).
+    pub welcome_done: bool,
 }
 
 /// Whether Ollama answers at the configured address, and what it has installed.
@@ -137,6 +139,8 @@ pub struct Message {
     pub route_reason: Option<String>,
     /// What a cloud reply used and cost.
     pub usage: Option<MessageUsage>,
+    /// Notes attached to a user's message, as they were when it was sent.
+    pub attachments: Vec<MessageAttachment>,
     pub status: MessageStatus,
     /// Why a reply failed, as a stable code: `ollama_unreachable`,
     /// `model_not_found`, `ollama_error`, `ollama_stalled`, `interrupted`,
@@ -152,6 +156,20 @@ pub struct Message {
     #[ts(type = "number | null")]
     pub eval_duration_ms: Option<u64>,
     pub created_at: String,
+}
+
+/// A note attached to a message. The model received the note's text as it
+/// was at `revision`; the note itself may have changed or gone since.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MessageAttachment {
+    pub note_id: String,
+    pub title: String,
+    #[ts(type = "number")]
+    pub revision: i64,
+    /// Length of the text sent, in characters.
+    pub chars: u32,
 }
 
 /// Tokens and cost of one cloud reply.
@@ -234,6 +252,16 @@ impl From<omnia_store::MessageRow> for Message {
             provider: row.provider,
             route_reason: row.route_reason,
             usage: None,
+            attachments: row
+                .attachments
+                .into_iter()
+                .map(|a| MessageAttachment {
+                    chars: a.body.chars().count() as u32,
+                    note_id: a.note_id,
+                    title: a.title,
+                    revision: a.revision,
+                })
+                .collect(),
             status: match row.status {
                 S::Complete => MessageStatus::Complete,
                 S::Streaming => MessageStatus::Streaming,

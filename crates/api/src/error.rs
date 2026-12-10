@@ -123,7 +123,10 @@ impl From<ChatError> for ApiError {
             | ChatError::NoModel
             | ChatError::InvalidTitle
             | ChatError::NothingToRetry
-            | ChatError::ApprovalOutdated => ErrorCode::InvalidInput,
+            | ChatError::ApprovalOutdated
+            | ChatError::TooManyAttachments
+            | ChatError::AttachmentsTooLong { .. }
+            | ChatError::NotAReply => ErrorCode::InvalidInput,
         };
         Self::new(code, message)
     }

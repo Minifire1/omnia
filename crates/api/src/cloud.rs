@@ -128,7 +128,10 @@ pub struct ConsentMessage {
     /// `null` for the message being sent now, which cannot be left out.
     pub id: Option<String>,
     pub role: MessageRole,
+    /// Exactly what the model reads for this message, attached notes included.
     pub text: String,
+    /// Titles of the notes attached to the message, in order.
+    pub attachments: Vec<String>,
     pub included: bool,
 }
 
@@ -414,6 +417,7 @@ impl Api {
                                     omnia_ai::Role::Assistant => MessageRole::Assistant,
                                 },
                                 text: t.text.clone(),
+                                attachments: t.attachments.clone(),
                                 included: t.included,
                             })
                             .collect(),
@@ -457,7 +461,7 @@ impl Api {
         })
     }
 
-    fn anthropic_key(&self) -> Result<Option<String>, ApiError> {
+    pub(crate) fn anthropic_key(&self) -> Result<Option<String>, ApiError> {
         match self.secrets.get(anthropic::PROVIDER) {
             Ok(key) => Ok(key),
             // Not Windows: no keys, no cloud, nothing to report.
@@ -466,7 +470,7 @@ impl Api {
         }
     }
 
-    fn cap_cents(&self) -> Result<u32, ApiError> {
+    pub(crate) fn cap_cents(&self) -> Result<u32, ApiError> {
         Ok(self.store.get_setting(CAP_KEY)?.and_then(|v| v.parse().ok()).unwrap_or(0))
     }
 

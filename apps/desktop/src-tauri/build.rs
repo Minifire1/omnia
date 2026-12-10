@@ -49,6 +49,11 @@ const COMMANDS: &[&str] = &[
     "trash_note",
     "restore_note",
     "empty_trash",
+    "finish_welcome",
+    "save_reply_as_note",
+    "export_all_data",
+    "diagnostics",
+    "save_diagnostics",
 ];
 
 fn main() {

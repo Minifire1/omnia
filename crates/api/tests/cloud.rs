@@ -91,12 +91,12 @@ async fn without_a_key_cloud_models_are_not_offered_and_nothing_is_contacted() {
     assert!(status.unavailable_reason.unwrap().contains("Add an Anthropic API key"));
     assert_eq!(status.online, None, "no key: api.anthropic.com is not even checked");
 
-    let err = f.api.send_message(None, "anthropic", MODEL, "Hi", &[], |_| {}).await.unwrap_err();
+    let err = f.api.send_message(None, "anthropic", MODEL, "Hi", &[], &[], |_| {}).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::CloudUnavailable);
     assert!(f.cloud.requests().is_empty());
 
     // Local models are untouched.
-    let reply = f.api.send_message(None, "ollama", "qwen3:8b", "Hi", &[], |_| {}).await.unwrap();
+    let reply = f.api.send_message(None, "ollama", "qwen3:8b", "Hi", &[], &[], |_| {}).await.unwrap();
     assert_eq!(reply.route_reason.as_deref(), Some("Local: qwen3:8b, picked for this new conversation"));
 }
 
@@ -154,7 +154,7 @@ async fn raising_the_cap_asks_every_time_and_lowering_it_does_not() {
 #[tokio::test]
 async fn a_cloud_message_is_sent_only_as_approved_and_each_one_asks() {
     let f = ready().await;
-    let err = f.api.send_message(None, "anthropic", MODEL, "What is ownership?", &[], |_| {}).await.unwrap_err();
+    let err = f.api.send_message(None, "anthropic", MODEL, "What is ownership?", &[], &[], |_| {}).await.unwrap_err();
     let (id, shown) = consent(err);
     assert!(f.cloud.message_requests().is_empty(), "asking sends nothing");
     assert_eq!(shown.model, MODEL);
@@ -168,7 +168,7 @@ async fn a_cloud_message_is_sent_only_as_approved_and_each_one_asks() {
     allow(&f.api, &id);
     let mut events = Vec::new();
     let reply =
-        f.api.send_message(None, "anthropic", MODEL, "What is ownership?", &[], |e| events.push(e)).await.unwrap();
+        f.api.send_message(None, "anthropic", MODEL, "What is ownership?", &[], &[], |e| events.push(e)).await.unwrap();
     assert_eq!(reply.content, "Hello from Claude.");
     assert_eq!(reply.provider.as_deref(), Some("anthropic"));
     assert!(reply.route_reason.as_deref().unwrap().starts_with("Cloud: claude-sonnet-5-5"));
@@ -181,7 +181,7 @@ async fn a_cloud_message_is_sent_only_as_approved_and_each_one_asks() {
 
     // The approval was for that request only.
     let conversation = reply.conversation_id.clone();
-    let err = f.api.send_message(Some(&conversation), "anthropic", MODEL, "And borrowing?", &[], |_| {}).await;
+    let err = f.api.send_message(Some(&conversation), "anthropic", MODEL, "And borrowing?", &[], &[], |_| {}).await;
     let (_, second) = consent(err.unwrap_err());
     assert_eq!(second.messages.len(), 3);
     assert_eq!(f.cloud.message_requests().len(), 1);
@@ -199,22 +199,23 @@ async fn a_cloud_message_is_sent_only_as_approved_and_each_one_asks() {
 #[tokio::test]
 async fn editing_leaves_messages_out_and_asks_again() {
     let f = ready().await;
-    let first = f.api.send_message(None, "ollama", "qwen3:8b", "My private notes", &[], |_| {}).await.unwrap();
+    let first = f.api.send_message(None, "ollama", "qwen3:8b", "My private notes", &[], &[], |_| {}).await.unwrap();
     let conversation = first.conversation_id;
 
-    let err = f.api.send_message(Some(&conversation), "anthropic", MODEL, "Summarize", &[], |_| {}).await.unwrap_err();
+    let err =
+        f.api.send_message(Some(&conversation), "anthropic", MODEL, "Summarize", &[], &[], |_| {}).await.unwrap_err();
     let (id, shown) = consent(err);
     assert_eq!(shown.messages.len(), 3);
     f.api.answer_approval(&id, ApprovalAnswer::Edit).unwrap();
 
     let exclude: Vec<String> = shown.messages.iter().filter_map(|m| m.id.clone()).collect();
-    let err = f.api.send_message(Some(&conversation), "anthropic", MODEL, "Summarize", &exclude, |_| {}).await;
+    let err = f.api.send_message(Some(&conversation), "anthropic", MODEL, "Summarize", &[], &exclude, |_| {}).await;
     let (id, edited) = consent(err.unwrap_err());
     assert_eq!(edited.messages.iter().filter(|m| m.included).count(), 1);
     assert!(!edited.body.contains("private notes"));
     assert_eq!(edited.exclude, exclude);
     allow(&f.api, &id);
-    f.api.send_message(Some(&conversation), "anthropic", MODEL, "Summarize", &exclude, |_| {}).await.unwrap();
+    f.api.send_message(Some(&conversation), "anthropic", MODEL, "Summarize", &[], &exclude, |_| {}).await.unwrap();
     let body = String::from_utf8(f.cloud.message_requests()[0].body.clone()).unwrap();
     assert!(!body.contains("private notes"));
     assert_eq!(body, edited.body);
@@ -230,7 +231,7 @@ async fn editing_leaves_messages_out_and_asks_again() {
 async fn a_failed_local_reply_offers_claude_once_and_stays_local() {
     let f = ready().await;
     f.local.script(ChatScript::ModelMissing);
-    let failed = f.api.send_message(None, "ollama", "qwen3:8b", "Explain monads", &[], |_| {}).await.unwrap();
+    let failed = f.api.send_message(None, "ollama", "qwen3:8b", "Explain monads", &[], &[], |_| {}).await.unwrap();
     let conversation = failed.conversation_id;
 
     let err = f.api.retry_reply(&conversation, Some("anthropic"), Some(MODEL), &[], |_| {}).await.unwrap_err();
@@ -250,28 +251,28 @@ async fn the_cap_blocks_before_asking_and_local_models_keep_working() {
     let f = fixture().await;
     f.api.save_anthropic_key(KEY).await.unwrap();
 
-    let err = f.api.send_message(None, "anthropic", MODEL, "Hi", &[], |_| {}).await.unwrap_err();
+    let err = f.api.send_message(None, "anthropic", MODEL, "Hi", &[], &[], |_| {}).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::SpendCap);
     assert!(err.message.contains("No monthly spending cap"), "{}", err.message);
 
     // One cent cannot cover the longest reply Sonnet may write.
     set_cap(&f.api, 1);
-    let err = f.api.send_message(None, "anthropic", MODEL, "Hi", &[], |_| {}).await.unwrap_err();
+    let err = f.api.send_message(None, "anthropic", MODEL, "Hi", &[], &[], |_| {}).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::SpendCap);
     assert!(err.message.contains("only $0.01 is left"), "{}", err.message);
     assert!(err.approval.is_none(), "nothing on the consent screen can bypass the cap");
     assert!(f.cloud.requests().iter().all(|r| r.path != "/v1/messages"));
 
-    assert!(f.api.send_message(None, "ollama", "qwen3:8b", "Hi", &[], |_| {}).await.is_ok());
+    assert!(f.api.send_message(None, "ollama", "qwen3:8b", "Hi", &[], &[], |_| {}).await.is_ok());
 }
 
 #[tokio::test]
 async fn a_revoked_key_is_a_clear_failure_and_an_offline_pc_hides_the_cloud() {
     let f = ready().await;
     f.cloud.set_valid_key("sk-ant-revoked-replacement-0000");
-    let (id, _) = consent(f.api.send_message(None, "anthropic", MODEL, "Hi", &[], |_| {}).await.unwrap_err());
+    let (id, _) = consent(f.api.send_message(None, "anthropic", MODEL, "Hi", &[], &[], |_| {}).await.unwrap_err());
     allow(&f.api, &id);
-    let reply = f.api.send_message(None, "anthropic", MODEL, "Hi", &[], |_| {}).await.unwrap();
+    let reply = f.api.send_message(None, "anthropic", MODEL, "Hi", &[], &[], |_| {}).await.unwrap();
     assert_eq!(reply.error_code.as_deref(), Some("cloud_auth"));
     assert!(reply.error_message.as_deref().unwrap().contains("Settings"));
     assert!(reply.usage.is_none(), "a refused request costs nothing");
@@ -283,7 +284,7 @@ async fn a_revoked_key_is_a_clear_failure_and_an_offline_pc_hides_the_cloud() {
     let status = offline.api.cloud_status().await.unwrap();
     assert_eq!(status.online, Some(false));
     assert!(status.unavailable_reason.unwrap().contains("offline"));
-    let err = offline.api.send_message(None, "anthropic", MODEL, "Hi", &[], |_| {}).await.unwrap_err();
+    let err = offline.api.send_message(None, "anthropic", MODEL, "Hi", &[], &[], |_| {}).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::CloudUnavailable);
-    assert!(offline.api.send_message(None, "ollama", "qwen3:8b", "Hi", &[], |_| {}).await.is_ok());
+    assert!(offline.api.send_message(None, "ollama", "qwen3:8b", "Hi", &[], &[], |_| {}).await.is_ok());
 }

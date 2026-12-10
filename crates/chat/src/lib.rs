@@ -19,7 +19,7 @@ use omnia_ai::anthropic::{self, PreparedRequest};
 use omnia_ai::{AiError, Anthropic, ChatChunk, ChatTurn, Ollama, ReplyStats, Role, TokenUsage};
 use omnia_security::{Action, Permit};
 use omnia_store::{
-    ConversationRow, MessageOutcome, MessageRole, MessageRow, MessageStatus, Store, StoreError, UsageRow,
+    AttachmentRow, ConversationRow, MessageOutcome, MessageRole, MessageRow, MessageStatus, Store, StoreError, UsageRow,
 };
 use tokio::sync::Notify;
 
@@ -33,6 +33,23 @@ pub const MAX_TITLE_CHARS: usize = 200;
 /// Longest message accepted, in characters. Far beyond any local context
 /// window; it only stops a runaway paste from bloating the database.
 pub const MAX_MESSAGE_CHARS: usize = 200_000;
+/// Most notes attached to one message.
+pub const MAX_ATTACHMENTS: usize = 10;
+/// Longest a message may be with its attached notes, in characters.
+pub const MAX_SENT_CHARS: usize = 1_000_000;
+
+/// A message to send: its text and copies of the notes attached to it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Outgoing<'a> {
+    pub text: &'a str,
+    pub attachments: Vec<AttachmentRow>,
+}
+
+impl<'a> From<&'a str> for Outgoing<'a> {
+    fn from(text: &'a str) -> Self {
+        Self { text, attachments: Vec::new() }
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ChatError {
@@ -42,6 +59,14 @@ pub enum ChatError {
     EmptyMessage,
     #[error("The message is too long ({chars} characters; the limit is {MAX_MESSAGE_CHARS}).")]
     MessageTooLong { chars: usize },
+    #[error("Attach at most {MAX_ATTACHMENTS} notes to one message.")]
+    TooManyAttachments,
+    #[error(
+        "The message and its attached notes are too long together ({chars} characters; the limit is {MAX_SENT_CHARS})."
+    )]
+    AttachmentsTooLong { chars: usize },
+    #[error("Only a finished reply with text can be saved as a note.")]
+    NotAReply,
     #[error("Pick a model first.")]
     NoModel,
     #[error("A title needs at least one character and at most {MAX_TITLE_CHARS}.")]
@@ -108,7 +133,10 @@ pub struct PlannedTurn {
     /// `None` for the message being sent now.
     pub message_id: Option<String>,
     pub role: Role,
+    /// What the model reads: the message with its attached notes.
     pub text: String,
+    /// Titles of the notes attached to the message, in order.
+    pub attachments: Vec<String>,
     /// False when the user left it out.
     pub included: bool,
 }
@@ -231,25 +259,27 @@ impl Chat {
     /// Errors returned here happen before anything is saved. Once the reply
     /// has started, every outcome (finished, stopped, failed) is saved and
     /// returned as the final message.
-    pub async fn send_with(
+    pub async fn send_with<'m>(
         &self,
         backend: Backend<'_>,
         permit: &Permit,
         conversation_id: Option<&str>,
         route: &Route,
-        text: &str,
+        message: impl Into<Outgoing<'m>>,
         sink: &mut (dyn FnMut(Update) + Send),
     ) -> Result<MessageRow, ChatError> {
+        let message = message.into();
+        let text = message.text;
         require(permit, Action::ProviderSend, &route.provider)?;
         let model = route.model.trim();
         if model.is_empty() {
             return Err(ChatError::NoModel);
         }
-        check_text(text)?;
+        check_outgoing(&message)?;
         let request = match &backend {
             Backend::Local(_) => None,
             Backend::Cloud(call) => {
-                let plan = self.plan_send(conversation_id, model, text, call.exclude)?;
+                let plan = self.plan_send(conversation_id, model, message.clone(), call.exclude)?;
                 Some(approved(permit, plan.request)?)
             }
         };
@@ -266,15 +296,16 @@ impl Chat {
         };
         let running = self.start_running(&conversation.id)?;
 
-        let user = self.store.insert_message(
+        let user = self.store.insert_message_with_attachments(
             &new_id(),
             &conversation.id,
             MessageRole::User,
             text,
             None,
             MessageStatus::Complete,
+            &message.attachments,
         )?;
-        self.reply(backend, request, &conversation.id, route, Some(user), &running, sink).await
+        self.write_reply(backend, request, &conversation.id, route, Some(user), &running, sink).await
     }
 
     /// Writes a new reply with the conversation's local model in place of a
@@ -320,19 +351,20 @@ impl Chat {
         let running = self.start_running(conversation_id)?;
         let failed = self.retryable_reply(conversation_id)?;
         self.store.delete_message(&failed.id)?;
-        self.reply(backend, request, conversation_id, route, None, &running, sink).await
+        self.write_reply(backend, request, conversation_id, route, None, &running, sink).await
     }
 
     /// The cloud request that sending `text` would make, without saving or
     /// sending anything.
-    pub fn plan_send(
+    pub fn plan_send<'m>(
         &self,
         conversation_id: Option<&str>,
         model: &str,
-        text: &str,
+        message: impl Into<Outgoing<'m>>,
         exclude: &[String],
     ) -> Result<CloudPlan, ChatError> {
-        check_text(text)?;
+        let message = message.into();
+        check_outgoing(&message)?;
         let mut turns = match conversation_id {
             Some(id) => {
                 self.existing(id)?;
@@ -340,8 +372,25 @@ impl Chat {
             }
             None => Vec::new(),
         };
-        turns.push(PlannedTurn { message_id: None, role: Role::User, text: text.to_owned(), included: true });
+        turns.push(PlannedTurn {
+            message_id: None,
+            role: Role::User,
+            text: model_text(message.text, &message.attachments),
+            attachments: message.attachments.iter().map(|a| a.title.clone()).collect(),
+            included: true,
+        });
         Ok(plan(model, turns))
+    }
+
+    /// A finished reply (complete or stopped, with text), to save as a note.
+    pub fn reply(&self, message_id: &str) -> Result<(ConversationRow, MessageRow), ChatError> {
+        let message = self.store.message(message_id)?.ok_or(ChatError::NotFound)?;
+        let finished = matches!(message.status, MessageStatus::Complete | MessageStatus::Stopped);
+        if message.role != MessageRole::Assistant || !finished || message.content.trim().is_empty() {
+            return Err(ChatError::NotAReply);
+        }
+        let conversation = self.existing(&message.conversation_id)?;
+        Ok((conversation, message))
     }
 
     /// The cloud request that retrying the failed last reply would make,
@@ -370,7 +419,7 @@ impl Chat {
     // Each argument is one distinct piece of the reply; a struct would only
     // rename them.
     #[allow(clippy::too_many_arguments)]
-    async fn reply(
+    async fn write_reply(
         &self,
         backend: Backend<'_>,
         request: Option<PreparedRequest>,
@@ -620,7 +669,8 @@ fn approved(permit: &Permit, request: PreparedRequest) -> Result<PreparedRequest
     }
 }
 
-fn check_text(text: &str) -> Result<(), ChatError> {
+fn check_outgoing(message: &Outgoing<'_>) -> Result<(), ChatError> {
+    let text = message.text;
     if text.trim().is_empty() {
         return Err(ChatError::EmptyMessage);
     }
@@ -628,7 +678,31 @@ fn check_text(text: &str) -> Result<(), ChatError> {
     if chars > MAX_MESSAGE_CHARS {
         return Err(ChatError::MessageTooLong { chars });
     }
+    if message.attachments.len() > MAX_ATTACHMENTS {
+        return Err(ChatError::TooManyAttachments);
+    }
+    if !message.attachments.is_empty() {
+        let chars = model_text(text, &message.attachments).chars().count();
+        if chars > MAX_SENT_CHARS {
+            return Err(ChatError::AttachmentsTooLong { chars });
+        }
+    }
     Ok(())
+}
+
+/// What a model reads for a message: each attached note in a `<note>`
+/// block, then the message itself. Without attachments, the text as typed.
+pub fn model_text(text: &str, attachments: &[AttachmentRow]) -> String {
+    if attachments.is_empty() {
+        return text.to_owned();
+    }
+    let mut out = String::new();
+    for a in attachments {
+        let title = a.title.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;");
+        out.push_str(&format!("<note title=\"{title}\">\n{}\n</note>\n\n", a.body.trim_end()));
+    }
+    out.push_str(text);
+    out
 }
 
 /// The saved messages a cloud request would carry, the same ones a local
@@ -640,7 +714,8 @@ fn planned_turns(messages: &[MessageRow], exclude: &[String]) -> Vec<PlannedTurn
         .map(|m| PlannedTurn {
             message_id: Some(m.id.clone()),
             role: role(m.role),
-            text: m.content.clone(),
+            text: model_text(&m.content, &m.attachments),
+            attachments: m.attachments.iter().map(|a| a.title.clone()).collect(),
             included: !exclude.contains(&m.id),
         })
         .collect()
@@ -666,13 +741,14 @@ fn now_ms() -> i64 {
         .unwrap_or_default()
 }
 
-/// What is sent to the model: every message with text, in order. Reasoning
-/// is not sent back, and empty failed replies are skipped.
+/// What is sent to the model: every message with text, in order, user
+/// messages with their attached notes. Reasoning is not sent back, and
+/// empty failed replies are skipped.
 fn history(messages: &[MessageRow]) -> Vec<ChatTurn> {
     messages
         .iter()
         .filter(|m| !m.content.trim().is_empty())
-        .map(|m| ChatTurn { role: role(m.role), content: m.content.clone() })
+        .map(|m| ChatTurn { role: role(m.role), content: model_text(&m.content, &m.attachments) })
         .collect()
 }
 
@@ -726,6 +802,34 @@ fn new_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attached_notes_come_before_the_message_with_their_titles_escaped() {
+        assert_eq!(model_text("Plain", &[]), "Plain");
+        let note = |title: &str, body: &str| AttachmentRow {
+            note_id: "n".into(),
+            title: title.into(),
+            revision: 1,
+            body: body.into(),
+        };
+        let text = model_text("Summarise", &[note("Plan \"A\" <draft>", "Step one\n\n"), note("B & C", "Two")]);
+        assert_eq!(
+            text,
+            "<note title=\"Plan &quot;A&quot; &lt;draft>\">\nStep one\n</note>\n\n\
+             <note title=\"B &amp; C\">\nTwo\n</note>\n\nSummarise"
+        );
+    }
+
+    #[test]
+    fn too_many_or_too_long_attachments_are_refused() {
+        let note = |body: String| AttachmentRow { note_id: "n".into(), title: "T".into(), revision: 1, body };
+        let many = Outgoing { text: "hi", attachments: (0..=MAX_ATTACHMENTS).map(|_| note("x".into())).collect() };
+        assert!(matches!(check_outgoing(&many), Err(ChatError::TooManyAttachments)));
+        let long = Outgoing { text: "hi", attachments: vec![note("x".repeat(MAX_SENT_CHARS))] };
+        assert!(matches!(check_outgoing(&long), Err(ChatError::AttachmentsTooLong { .. })));
+        let fine = Outgoing { text: "hi", attachments: vec![note("x".repeat(1000))] };
+        assert!(check_outgoing(&fine).is_ok());
+    }
 
     #[test]
     fn titles_come_from_the_first_line_and_are_shortened() {

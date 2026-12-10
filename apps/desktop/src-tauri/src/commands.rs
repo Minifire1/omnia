@@ -3,8 +3,9 @@
 
 use omnia_api::{
     ApiError, AppInfo, ApprovalAnswer, AuditChain, AuditExport, AuditFilter, AuditPage, ChatEvent, CloudStatus,
-    CloudUsage, Conversation, Folder, Grant, KeyCheck, Message, Note, NoteSummary, NoteVersion, NoteVersionText,
-    NotesExport, OllamaStatus, Preferences, SearchHit, SearchIndexStatus, ThemePreference,
+    CloudUsage, Conversation, DataExport, Diagnostics, Folder, Grant, KeyCheck, Message, Note, NoteSummary,
+    NoteVersion, NoteVersionText, NotesExport, OllamaStatus, Preferences, SearchHit, SearchIndexStatus,
+    ThemePreference,
 };
 use tauri::State;
 use tauri::ipc::Channel;
@@ -46,6 +47,8 @@ pub fn messages(core: State<'_, Core>, conversation_id: String) -> Result<Vec<Me
     core.api()?.messages(&conversation_id)
 }
 
+// One argument per field the UI sends; a struct would only rename them.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn send_message(
     core: State<'_, Core>,
@@ -53,10 +56,13 @@ pub async fn send_message(
     provider: String,
     model: String,
     text: String,
+    notes: Vec<String>,
     exclude: Vec<String>,
     on_event: Channel<ChatEvent>,
 ) -> Result<Message, ApiError> {
-    core.api()?.send_message(conversation_id.as_deref(), &provider, &model, &text, &exclude, forward(on_event)).await
+    core.api()?
+        .send_message(conversation_id.as_deref(), &provider, &model, &text, &notes, &exclude, forward(on_event))
+        .await
 }
 
 #[tauri::command]
@@ -286,6 +292,35 @@ pub fn restore_note(core: State<'_, Core>, note_id: String) -> Result<Note, ApiE
 #[tauri::command]
 pub fn empty_trash(core: State<'_, Core>) -> Result<u32, ApiError> {
     core.api()?.empty_trash()
+}
+
+#[tauri::command]
+pub fn finish_welcome(core: State<'_, Core>) -> Result<Preferences, ApiError> {
+    core.api()?.finish_welcome()
+}
+
+#[tauri::command]
+pub fn save_reply_as_note(
+    core: State<'_, Core>,
+    message_id: String,
+    folder_id: Option<String>,
+) -> Result<Note, ApiError> {
+    core.api()?.save_reply_as_note(&message_id, folder_id.as_deref())
+}
+
+#[tauri::command]
+pub fn export_all_data(core: State<'_, Core>) -> Result<DataExport, ApiError> {
+    core.api()?.export_all_data()
+}
+
+#[tauri::command]
+pub async fn diagnostics(core: State<'_, Core>) -> Result<Diagnostics, ApiError> {
+    core.api()?.diagnostics().await
+}
+
+#[tauri::command]
+pub async fn save_diagnostics(core: State<'_, Core>) -> Result<DataExport, ApiError> {
+    core.api()?.save_diagnostics().await
 }
 
 /// Sends reply progress to the webview. If the window is gone the reply

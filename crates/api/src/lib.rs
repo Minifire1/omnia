@@ -7,7 +7,9 @@
 //! out of date.
 
 mod cloud;
+mod diagnostics;
 mod error;
+mod export;
 mod notes;
 mod permissions;
 mod types;
@@ -15,7 +17,7 @@ mod types;
 use std::sync::{Arc, Mutex};
 
 use omnia_ai::{Anthropic, Ollama, SecretStore, SystemStore};
-use omnia_chat::{Backend, Chat, CloudCall, Spending};
+use omnia_chat::{Backend, Chat, CloudCall, Outgoing, Spending};
 use omnia_kernel::{DataDir, Egress, parse_local_url};
 use omnia_knowledge::Notes;
 use omnia_security::{AUDIT_LOG_RESOURCE, Action, Permit, Request, Security, Subject as Actor};
@@ -25,7 +27,9 @@ pub use cloud::{
     BudgetInfo, CloudConsent, CloudModelInfo, CloudStatus, CloudUsage, ConsentMessage, KeyCheck, MAX_CAP_CENTS,
     UsageEntry, usd,
 };
+pub use diagnostics::{DataCounts, Diagnostics};
 pub use error::{ApiError, ErrorCode};
+pub use export::{DataExport, EXPORT_FORMAT};
 pub use notes::{
     Folder, NOTES_EXPORT_RESOURCE, Note, NoteSummary, NoteVersion, NoteVersionText, NotesExport, SearchHit,
     SearchIndexStatus,
@@ -35,12 +39,12 @@ pub use permissions::{
     Grant, Scope, Subject, Tier,
 };
 pub use types::{
-    AppInfo, ChatEvent, Conversation, Message, MessageRole, MessageStatus, MessageUsage, ModelInfo, OllamaState,
-    OllamaStatus, Preferences, ThemePreference,
+    AppInfo, ChatEvent, Conversation, Message, MessageAttachment, MessageRole, MessageStatus, MessageUsage, ModelInfo,
+    OllamaState, OllamaStatus, Preferences, ThemePreference,
 };
 
 /// Bumped on any breaking change to a command or a type in this crate.
-pub const API_VERSION: u32 = 5;
+pub const API_VERSION: u32 = 6;
 
 /// Audit rows returned per page.
 pub const AUDIT_PAGE_SIZE: u32 = 200;
@@ -48,6 +52,8 @@ pub const AUDIT_PAGE_SIZE: u32 = 200;
 const THEME_KEY: &str = "ui.theme";
 const OLLAMA_URL_KEY: &str = "ollama.url";
 const DEFAULT_MODEL_KEY: &str = "chat.default_model";
+/// Set once the welcome screen has been closed. Any value counts.
+const WELCOME_KEY: &str = "app.welcome_done";
 
 pub struct Api {
     store: Arc<Store>,
@@ -148,7 +154,17 @@ impl Api {
             theme,
             ollama_url: self.ollama()?.base_url().as_str().trim_end_matches('/').to_owned(),
             default_model: self.store.get_setting(DEFAULT_MODEL_KEY)?,
+            welcome_done: self.store.get_setting(WELCOME_KEY)?.is_some(),
         })
+    }
+
+    /// Records that the welcome screen was closed, so it is not shown again.
+    pub fn finish_welcome(&self) -> Result<Preferences, ApiError> {
+        if self.store.get_setting(WELCOME_KEY)?.is_none() {
+            self.write_setting(WELCOME_KEY, "1")?;
+            tracing::info!("welcome screen closed");
+        }
+        self.preferences()
     }
 
     pub fn set_theme(&self, theme: ThemePreference) -> Result<Preferences, ApiError> {
@@ -215,34 +231,96 @@ impl Api {
     ///
     /// A cloud model first returns `approval_required` with the consent
     /// screen; `exclude` lists messages the user left out of it.
+    ///
+    /// `notes` attaches notes by id: a copy of each, as it is now, is saved
+    /// with the message and sent with it (and with the conversation's later
+    /// messages). For a cloud model the copies are part of what the consent
+    /// screen shows and the approval is bound to.
+    // Each argument is one part of the command as the UI sends it.
+    #[allow(clippy::too_many_arguments)]
     pub async fn send_message(
         &self,
         conversation_id: Option<&str>,
         provider: &str,
         model: &str,
         text: &str,
+        notes: &[String],
         exclude: &[String],
         mut on_event: impl FnMut(ChatEvent) + Send,
     ) -> Result<Message, ApiError> {
         let route = self.route(provider, model, conversation_id.is_none(), false)?;
+        let outgoing = Outgoing { text, attachments: self.attachments(notes)? };
         let mut sink = |update: omnia_chat::Update| on_event(update.into());
         if !route.cloud {
             let ollama = self.ollama()?;
             let permit = self.authorize_send(conversation_id)?;
-            let reply =
-                self.chat.send_with(Backend::Local(&ollama), &permit, conversation_id, &route, text, &mut sink).await?;
+            self.record_shared_notes(notes, conversation_id)?;
+            let reply = self
+                .chat
+                .send_with(Backend::Local(&ollama), &permit, conversation_id, &route, outgoing, &mut sink)
+                .await?;
             self.remember_model(&route.model)?;
             return Ok(reply.into());
         }
-        let plan = self.chat.plan_send(conversation_id, &route.model, text, exclude)?;
+        let plan = self.chat.plan_send(conversation_id, &route.model, outgoing.clone(), exclude)?;
         let approved = self.approve_cloud(&plan, &route, conversation_id, exclude)?;
+        self.record_shared_notes(notes, conversation_id)?;
         let call =
             CloudCall { client: &self.anthropic, key: &approved.key, exclude, reservation: approved.reservation };
         let reply = self
             .chat
-            .send_with(Backend::Cloud(call), &approved.permit, conversation_id, &route, text, &mut sink)
+            .send_with(Backend::Cloud(call), &approved.permit, conversation_id, &route, outgoing, &mut sink)
             .await?;
         self.finish_cloud_reply(reply)
+    }
+
+    /// Copies of the notes to attach, in the order given, each once. Notes
+    /// in the trash cannot be attached.
+    fn attachments(&self, note_ids: &[String]) -> Result<Vec<omnia_store::AttachmentRow>, ApiError> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for id in note_ids.iter().filter(|id| seen.insert(id.as_str())) {
+            let note = self.notes.note(id)?;
+            if note.trashed_at_ms.is_some() {
+                return Err(omnia_knowledge::NotesError::InTrash.into());
+            }
+            out.push(omnia_store::AttachmentRow {
+                note_id: note.id,
+                title: note.title,
+                revision: note.revision,
+                body: note.body,
+            });
+        }
+        if out.len() > omnia_chat::MAX_ATTACHMENTS {
+            return Err(omnia_chat::ChatError::TooManyAttachments.into());
+        }
+        Ok(out)
+    }
+
+    /// Records which notes go to a model with a message: one `note.share`
+    /// row per note, once the send itself is allowed.
+    fn record_shared_notes(&self, note_ids: &[String], conversation_id: Option<&str>) -> Result<(), ApiError> {
+        let mut seen = std::collections::HashSet::new();
+        for id in note_ids.iter().filter(|id| seen.insert(id.as_str())) {
+            let mut request = Request::new(Actor::User, Action::NoteShare, id);
+            if let Some(c) = conversation_id {
+                request = request.in_conversation(c);
+            }
+            self.security.authorize(request)?;
+        }
+        Ok(())
+    }
+
+    /// Saves a finished reply as a new note, titled after its conversation,
+    /// in `folder_id` if given (otherwise outside any folder).
+    pub fn save_reply_as_note(&self, message_id: &str, folder_id: Option<&str>) -> Result<Note, ApiError> {
+        let (conversation, reply) = self.chat.reply(message_id)?;
+        let permit =
+            self.security.authorize(Request::new(Actor::User, Action::NoteWrite, omnia_knowledge::NEW_RESOURCE))?;
+        let title: String = conversation.title.chars().take(omnia_knowledge::MAX_TITLE_CHARS).collect();
+        let note = self.notes.create(&permit, folder_id, &title, &reply.content)?;
+        tracing::info!(message = message_id, note = %note.id, "reply saved as a note");
+        Ok(note.into())
     }
 
     /// Writes a new reply in place of a failed or interrupted last one.
@@ -545,8 +623,10 @@ mod tests {
         {
             let (api, _mock) = api_with_mock(&tmp).await;
             let mut events = Vec::new();
-            let reply =
-                api.send_message(None, "ollama", "qwen3:8b", "Hello there", &[], |e| events.push(e)).await.unwrap();
+            let reply = api
+                .send_message(None, "ollama", "qwen3:8b", "Hello there", &[], &[], |e| events.push(e))
+                .await
+                .unwrap();
             assert_eq!(reply.status, MessageStatus::Complete);
             assert_eq!(reply.content, "Hello from the mock.");
             conversation_id = reply.conversation_id;
@@ -585,7 +665,7 @@ mod tests {
     async fn chat_errors_have_stable_codes() {
         let tmp = tempfile::tempdir().unwrap();
         let (api, _mock) = api_with_mock(&tmp).await;
-        let err = api.send_message(None, "ollama", "qwen3:8b", "   ", &[], |_| {}).await.unwrap_err();
+        let err = api.send_message(None, "ollama", "qwen3:8b", "   ", &[], &[], |_| {}).await.unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidInput);
         assert_eq!(serde_json::to_value(&err).unwrap()["code"], "invalid_input");
         assert_eq!(api.rename_conversation("missing", "x").unwrap_err().code, ErrorCode::NotFound);

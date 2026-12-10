@@ -52,6 +52,11 @@
     "allow-trashed-notes",
     "allow-trash-note",
     "allow-restore-note",
-    "allow-empty-trash"
+    "allow-empty-trash",
+    "allow-finish-welcome",
+    "allow-save-reply-as-note",
+    "allow-export-all-data",
+    "allow-diagnostics",
+    "allow-save-diagnostics"
   ]
 }

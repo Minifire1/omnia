@@ -385,7 +385,11 @@ impl Security {
     /// Writes the whole audit log as CSV. The caller must hold a permit for
     /// exporting it. Returns the number of rows written.
     pub fn export_audit_csv(&self, permit: &Permit, out: &mut impl std::io::Write) -> Result<i64, SecurityError> {
-        assert!(permit.covers(Action::DataExport, AUDIT_LOG_RESOURCE), "export needs a data.export permit");
+        assert!(
+            permit.covers(Action::DataExport, AUDIT_LOG_RESOURCE)
+                || permit.covers(Action::DataExport, ALL_DATA_RESOURCE),
+            "export needs a data.export permit"
+        );
         chain::write_csv(&self.store, out)
     }
 
@@ -471,6 +475,10 @@ impl Security {
 
 /// The resource name for exporting the audit log.
 pub const AUDIT_LOG_RESOURCE: &str = "audit_log";
+/// The resource of a full export of everything OMNIA holds (M5).
+pub const ALL_DATA_RESOURCE: &str = "all";
+/// The resource of a diagnostic report with the log files (M5).
+pub const DIAGNOSTICS_RESOURCE: &str = "diagnostics";
 
 fn grant_resource(action: &Action, resource: &str) -> String {
     format!("{} {}", action.as_str(), resource)

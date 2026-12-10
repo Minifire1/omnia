@@ -5,4 +5,12 @@ export type ConsentMessage = {
 /**
  * `null` for the message being sent now, which cannot be left out.
  */
-id: string | null, role: MessageRole, text: string, included: boolean, };
+id: string | null, role: MessageRole, 
+/**
+ * Exactly what the model reads for this message, attached notes included.
+ */
+text: string, 
+/**
+ * Titles of the notes attached to the message, in order.
+ */
+attachments: Array<string>, included: boolean, };

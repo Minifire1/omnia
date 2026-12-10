@@ -310,3 +310,69 @@ async fn replies_cut_off_by_a_restart_become_retryable() {
     let reply = chat.retry(&Ollama::new(Egress::new(), mock.url()), &permit(), "c1", &mut sink).await.unwrap();
     assert_eq!(reply.status, MessageStatus::Complete);
 }
+
+#[tokio::test]
+async fn attached_notes_are_sent_with_the_message_and_stay_in_the_history() {
+    let f = fixture().await;
+    let attachment = omnia_store::AttachmentRow {
+        note_id: "n1".into(),
+        title: "Trip plan".into(),
+        revision: 4,
+        body: "Fly to Rome on Friday.".into(),
+    };
+    let route = omnia_chat::Route {
+        provider: omnia_chat::OLLAMA_PROVIDER.into(),
+        model: "qwen3:8b".into(),
+        reason: "Local: qwen3:8b".into(),
+        cloud: false,
+    };
+    let outgoing = omnia_chat::Outgoing { text: "When do I leave?", attachments: vec![attachment.clone()] };
+    let ollama = f.ollama();
+    let (updates, mut sink) = recorder();
+    let reply = f
+        .chat
+        .send_with(omnia_chat::Backend::Local(&ollama), &permit(), None, &route, outgoing, &mut sink)
+        .await
+        .unwrap();
+    {
+        let updates = updates.lock().unwrap();
+        let Update::Started { user, .. } = &updates[0] else { panic!("{:?}", updates[0]) };
+        let user = user.as_ref().unwrap();
+        assert_eq!(user.content, "When do I leave?", "the message keeps the text as typed");
+        assert_eq!(user.attachments, std::slice::from_ref(&attachment));
+    }
+    let expected = "<note title=\"Trip plan\">\nFly to Rome on Friday.\n</note>\n\nWhen do I leave?";
+    let sent = &f.mock.chat_requests()[0]["messages"];
+    assert_eq!(sent[0]["content"], expected);
+
+    // A later message carries the note again, as part of the history.
+    f.chat.send(&ollama, &permit(), Some(&reply.conversation_id), "qwen3:8b", "And back?", &mut |_| {}).await.unwrap();
+    let sent = &f.mock.chat_requests()[1]["messages"];
+    assert_eq!(sent[0]["content"], expected);
+    assert_eq!(sent[2]["content"], "And back?");
+
+    // Too many notes is refused before anything is saved.
+    let many = omnia_chat::Outgoing {
+        text: "hi",
+        attachments: (0..=omnia_chat::MAX_ATTACHMENTS).map(|_| attachment.clone()).collect(),
+    };
+    let err = f
+        .chat
+        .send_with(omnia_chat::Backend::Local(&ollama), &permit(), None, &route, many, &mut |_| {})
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ChatError::TooManyAttachments), "{err:?}");
+    assert_eq!(f.store.list_conversations("").unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn only_a_finished_reply_with_text_can_be_saved_as_a_note() {
+    let f = fixture().await;
+    let reply = f.chat.send(&f.ollama(), &permit(), None, "qwen3:8b", "Hello", &mut |_| {}).await.unwrap();
+    let (conversation, found) = f.chat.reply(&reply.id).unwrap();
+    assert_eq!((conversation.title.as_str(), found.content.as_str()), ("Hello", reply.content.as_str()));
+
+    let user = &f.store.messages(&reply.conversation_id).unwrap()[0];
+    assert!(matches!(f.chat.reply(&user.id), Err(ChatError::NotAReply)));
+    assert!(matches!(f.chat.reply("missing"), Err(ChatError::NotFound)));
+}
