@@ -56,9 +56,11 @@ async function waitFor(check, timeoutMs, what) {
 /**
  * Starts OMNIA. `dataDir` sets OMNIA_DATA_DIR; pass null to use the real
  * default location. `extraEnv` adds variables, such as the fake Anthropic
- * API's address. Returns the page plus the time until the sidebar showed.
+ * API's address. Returns the page plus the time until the first screen
+ * showed. On a new data folder that is the welcome page: it is passed with
+ * "Start using OMNIA" unless `keepWelcome` is set.
  */
-export async function launch(dataDir, extraEnv = {}) {
+export async function launch(dataDir, extraEnv = {}, { keepWelcome = false } = {}) {
   if (!EXE) throw new Error("set OMNIA_E2E_EXE to the omnia.exe to test");
   const port = await freePort();
   const env = { ...process.env, ...extraEnv, OMNIA_E2E_DEVTOOLS_PORT: String(port) };
@@ -117,8 +119,12 @@ export async function launch(dataDir, extraEnv = {}) {
       15_000,
       "the OMNIA page",
     );
-    await page.waitForSelector("nav[aria-label='Sections'], main.fatal", { timeout: 15_000 });
+    await page.waitForSelector("nav[aria-label='Sections'], main.welcome, main.fatal", { timeout: 15_000 });
     const startupMs = performance.now() - startedAt;
+    if (!keepWelcome && (await page.locator("main.welcome").count()) > 0) {
+      await page.getByRole("button", { name: "Start using OMNIA" }).click();
+      await page.waitForSelector("nav[aria-label='Sections']", { timeout: 15_000 });
+    }
     return { page, startupMs, close };
   } catch (error) {
     // Never leave the app running: it would hold files open and keep node alive.

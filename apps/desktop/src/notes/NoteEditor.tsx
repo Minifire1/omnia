@@ -29,6 +29,8 @@ interface Props {
   onTrashed: (note: Note) => void;
   /** A new note was made (a copy after a conflict): open it. */
   onCreated: (note: Note) => void;
+  /** Attaches the note to a new chat message, once its edits are saved. */
+  onAttachToChat: (note: { id: string; title: string }) => void;
 }
 
 /**
@@ -37,7 +39,7 @@ interface Props {
  * save names the revision it started from, so if the note was saved from
  * somewhere else in between, nothing is overwritten: the user chooses.
  */
-export function NoteEditor({ initial, folders, onChanged, onTrashed, onCreated }: Props) {
+export function NoteEditor({ initial, folders, onChanged, onTrashed, onCreated, onAttachToChat }: Props) {
   const withApproval = useApproval();
   const [title, setTitle] = useState(initial.title);
   const [note, setNote] = useState(initial);
@@ -297,6 +299,19 @@ export function NoteEditor({ initial, folders, onChanged, onTrashed, onCreated }
               >
                 History
               </button>
+              <button
+                type="button"
+                className="button button-quiet"
+                title="Opens Chat with this note attached to your next message"
+                onClick={() => {
+                  // The model should read what is on screen: save it first.
+                  void save().then(() => {
+                    onAttachToChat({ id: note.id, title: draft.current.title });
+                  });
+                }}
+              >
+                Ask in chat
+              </button>
               <button type="button" className="button button-quiet" onClick={() => void exportMd()}>
                 Export .md
               </button>
@@ -411,11 +426,11 @@ const TOOLS = [
   { id: "italic", label: "I", name: "Italic", run: (e: Editor) => e.chain().focus().toggleItalic().run() },
   { id: "strike", label: "S", name: "Strikethrough", run: (e: Editor) => e.chain().focus().toggleStrike().run() },
   { id: "code", label: "`", name: "Inline code", run: (e: Editor) => e.chain().focus().toggleCode().run() },
-  { id: "h1", label: "H1", name: "Heading 1", run: (e: Editor) => e.chain().focus().toggleHeading({ level: 1 }).run() },
-  { id: "h2", label: "H2", name: "Heading 2", run: (e: Editor) => e.chain().focus().toggleHeading({ level: 2 }).run() },
-  { id: "h3", label: "H3", name: "Heading 3", run: (e: Editor) => e.chain().focus().toggleHeading({ level: 3 }).run() },
+  { id: "h1", label: "H1", name: "H1 heading", run: (e: Editor) => e.chain().focus().toggleHeading({ level: 1 }).run() },
+  { id: "h2", label: "H2", name: "H2 heading", run: (e: Editor) => e.chain().focus().toggleHeading({ level: 2 }).run() },
+  { id: "h3", label: "H3", name: "H3 heading", run: (e: Editor) => e.chain().focus().toggleHeading({ level: 3 }).run() },
   { id: "bulletList", label: "•", name: "Bulleted list", run: (e: Editor) => e.chain().focus().toggleBulletList().run() },
-  { id: "orderedList", label: "1.", name: "Numbered list", run: (e: Editor) => e.chain().focus().toggleOrderedList().run() },
+  { id: "orderedList", label: "1.", name: "1. Numbered list", run: (e: Editor) => e.chain().focus().toggleOrderedList().run() },
   { id: "blockquote", label: ">", name: "Quote", run: (e: Editor) => e.chain().focus().toggleBlockquote().run() },
   { id: "codeBlock", label: "{}", name: "Code block", run: (e: Editor) => e.chain().focus().toggleCodeBlock().run() },
 ] as const;

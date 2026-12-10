@@ -19,6 +19,7 @@ import type {
   AuditFilter,
   ChatEvent,
   CloudConsent,
+  Diagnostics,
   CloudStatus,
   Grant,
   Conversation,
@@ -31,9 +32,9 @@ import type {
 } from "../api/client";
 
 export const INFO: AppInfo = {
-  apiVersion: 5,
-  appVersion: "0.5.0",
-  schemaVersion: 5,
+  apiVersion: 6,
+  appVersion: "1.0.0",
+  schemaVersion: 6,
   dataDir: "C:\\Users\\test\\AppData\\Local\\OMNIA",
   logsDir: "C:\\Users\\test\\AppData\\Local\\OMNIA\\logs",
   auditChain: { intact: true, rows: 0, problem: null, problemSeq: null, checkedAt: "2026-12-08T17:00:00.000Z" },
@@ -81,6 +82,8 @@ interface Options {
   /** Notes and folders that exist at startup. */
   notes?: Note[];
   folders?: Folder[];
+  /** False shows the welcome screen, as on a first start. Default true. */
+  welcomeDone?: boolean;
 }
 
 /** A note as crates/api returns it. */
@@ -123,6 +126,7 @@ export function message(partial: Partial<Message> & Pick<Message, "conversationI
     provider: partial.role === "assistant" ? "ollama" : null,
     routeReason: null,
     usage: null,
+    attachments: [],
     status: "complete",
     errorCode: null,
     errorMessage: null,
@@ -137,6 +141,9 @@ export function fakeCore(options: Options = {}) {
   let theme: ThemePreference = "system";
   let ollamaUrl = "http://127.0.0.1:11434";
   let defaultModel = options.defaultModel ?? null;
+  let welcomeDone = options.welcomeDone ?? true;
+  /** What the model read for a message with notes attached, by message id. */
+  const modelText = new Map<string, string>();
   let status = options.status ?? readyStatus();
   const conversations = new Map<string, Conversation>();
   const messages = new Map<string, Message[]>();
@@ -243,7 +250,7 @@ export function fakeCore(options: Options = {}) {
   const consentGate = (
     conversation: Conversation | null,
     model: string,
-    text: string | null,
+    text: { text: string; titles: string[] } | null,
     exclude: string[],
     reason: string,
   ) => {
@@ -254,8 +261,14 @@ export function fakeCore(options: Options = {}) {
     }
     const history = (conversation ? (messages.get(conversation.id) ?? []) : []).filter((m) => m.content.trim());
     const turns = [
-      ...history.map((m) => ({ id: m.id, role: m.role, text: m.content, included: !exclude.includes(m.id) })),
-      ...(text === null ? [] : [{ id: null, role: "user" as const, text, included: true }]),
+      ...history.map((m) => ({
+        id: m.id,
+        role: m.role,
+        text: modelText.get(m.id) ?? m.content,
+        attachments: m.attachments.map((a) => a.title),
+        included: !exclude.includes(m.id),
+      })),
+      ...(text === null ? [] : [{ id: null, role: "user" as const, text: text.text, attachments: text.titles, included: true }]),
     ];
     const body = JSON.stringify(
       { model, messages: turns.filter((t) => t.included).map((t) => ({ role: t.role, content: t.text })) },
@@ -334,7 +347,20 @@ export function fakeCore(options: Options = {}) {
     return { ...next };
   };
 
-  const prefs = () => ({ theme, ollamaUrl, defaultModel });
+  const prefs = () => ({ theme, ollamaUrl, defaultModel, welcomeDone });
+  /** The notes attached to a message, and what the model reads for it, as crates/chat writes it. */
+  const attach = (ids: string[], text: string) => {
+    const found = [...new Set(ids)].map((id) => {
+      const n = notes.get(id) ?? fail("not_found", "This note no longer exists.");
+      if (n.trashedAt !== null) fail("invalid_input", "This note is in the trash.");
+      return n;
+    });
+    const composed = found.map((n) => `<note title="${n.title}">\n${n.body.trimEnd()}\n</note>\n\n`).join("") + text;
+    return {
+      attachments: found.map((n) => ({ noteId: n.id, title: n.title, revision: n.revision, chars: n.body.length })),
+      composed,
+    };
+  };
   const fail = (code: ApiError["code"], msg: string): never => {
     throw { code, message: msg } satisfies ApiError;
   };
@@ -416,6 +442,42 @@ export function fakeCore(options: Options = {}) {
     return final;
   }
 
+  const diagnostics = (): Diagnostics => {
+    const counts = {
+      conversations: conversations.size,
+      messages: [...messages.values()].flat().length,
+      notes: live().length,
+      trashedNotes: trashed().length,
+      noteVersions: [...versions.values()].flat().length,
+      folders: folders.size,
+      auditRows: audit.length,
+      grants: grants.length,
+      cloudRequests: usage.length,
+    };
+    return {
+      appVersion: INFO.appVersion,
+      apiVersion: INFO.apiVersion,
+      schemaVersion: INFO.schemaVersion,
+      platform: "windows x86_64",
+      dataDir: INFO.dataDir,
+      logsDir: INFO.logsDir,
+      databaseBytes: 2_400_000,
+      indexBytes: 180_000,
+      logsBytes: 52_000,
+      logFiles: 2,
+      counts,
+      databaseOk: true,
+      databaseProblems: [],
+      searchIndex: { notes: counts.notes, indexed: counts.notes, inStep: true },
+      auditChain: chain,
+      ollama: status,
+      cloudKeySaved: keySaved,
+      cloudCapCents: capCents,
+      checkedAt: now(),
+      report: `OMNIA diagnostic report\nVersion:        ${INFO.appVersion}\nConversations:  ${String(counts.conversations)}\n`,
+    };
+  };
+
   mockIPC(async (cmd, raw) => {
     const args = (raw ?? {}) as Record<string, unknown>;
     calls.push({ cmd, args });
@@ -441,6 +503,33 @@ export function fakeCore(options: Options = {}) {
       }
       case "ollama_status":
         return status;
+      case "finish_welcome":
+        if (!welcomeDone) record("settings.write", "app.welcome_done", "allow", "ordinary");
+        welcomeDone = true;
+        return prefs();
+      case "save_reply_as_note": {
+        const found =
+          [...messages.values()].flat().find((m) => m.id === args.messageId) ?? fail("not_found", "This conversation no longer exists.");
+        if (found.role !== "assistant" || !found.content.trim()) fail("invalid_input", "Only a finished reply with text can be saved as a note.");
+        const conversation = conversations.get(found.conversationId);
+        const created = note({ title: conversation?.title ?? "Reply", body: found.content, folderId: (args.folderId as string | null) ?? null });
+        notes.set(created.id, created);
+        versions.set(created.id, [{ id: nextId(), noteId: created.id, revision: 1, title: created.title, body: created.body, savedAt: created.updatedAt }]);
+        record("note.write", "notes", "allow", "ordinary");
+        return { ...created };
+      }
+      case "export_all_data":
+        authorize(
+          "data.export",
+          "all",
+          "Save a copy of everything in OMNIA as a ZIP file in OMNIA's data folder. Provider keys are not included.",
+        );
+        return { path: `${INFO.dataDir}\\exports\\omnia-export-2026-12-10.zip`, bytes: 48_213, files: 7 };
+      case "diagnostics":
+        return diagnostics();
+      case "save_diagnostics":
+        authorize("data.export", "diagnostics", "Save a diagnostic report and OMNIA's log files as a ZIP file.");
+        return { path: `${INFO.dataDir}\\exports\\diagnostics-2026-12-10.zip`, bytes: 9_120, files: 2 };
       case "conversations": {
         const q = String(args.query).trim().toLowerCase();
         return [...conversations.values()]
@@ -466,7 +555,11 @@ export function fakeCore(options: Options = {}) {
             : existing
               ? `Local: ${model}, chosen for this conversation`
               : `Local: ${model}, picked for this new conversation`;
-        const body = provider === "anthropic" ? consentGate(existing, model, text, exclude, reason) : undefined;
+        const attached = attach((args.notes as string[] | undefined) ?? [], text);
+        const body =
+          provider === "anthropic"
+            ? consentGate(existing, model, { text: attached.composed, titles: attached.attachments.map((a) => a.title) }, exclude, reason)
+            : undefined;
         let conversation: Conversation;
         if (existing === null) {
           conversation = {
@@ -488,7 +581,11 @@ export function fakeCore(options: Options = {}) {
           record("provider.send", "ollama", "allow", "ordinary");
           defaultModel = model;
         }
-        const user = message({ conversationId: conversation.id, role: "user", content: text });
+        const user = message({ conversationId: conversation.id, role: "user", content: text, attachments: attached.attachments });
+        if (attached.attachments.length > 0) {
+          modelText.set(user.id, attached.composed);
+          for (const a of attached.attachments) record("note.share", a.noteId, "allow", "ordinary");
+        }
         messages.get(conversation.id)?.push(user);
         return reply(conversation, user, args.onEvent as Channel<ChatEvent>, model, { provider, reason, body });
       }

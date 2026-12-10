@@ -13,6 +13,8 @@ import { StatusBar } from "./shell/StatusBar";
 import { useCloudStatus } from "./shell/cloud";
 import { useOllamaStatus } from "./shell/ollama";
 import { useAppliedTheme } from "./shell/theme";
+import { Welcome } from "./shell/Welcome";
+import type { NoteRef } from "./chat/Composer";
 
 type Boot =
   | { state: "loading" }
@@ -26,6 +28,8 @@ export function App() {
   const [focusHeading, setFocusHeading] = useState(false);
   const [searching, setSearching] = useState(false);
   const [openNote, setOpenNote] = useState<OpenNote | null>(null);
+  /** A note the Notes section asked to attach to the next chat message. */
+  const [incomingNote, setIncomingNote] = useState<{ note: NoteRef; seq: number } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -59,8 +63,28 @@ export function App() {
     setFocusHeading(fromKeyboard);
   }, []);
 
+  const showNote = useCallback((noteId: string) => {
+    setSearching(false);
+    setSection("notes");
+    setFocusHeading(false);
+    setOpenNote((prev) => ({ noteId, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
+
+  const attachToChat = useCallback((note: NoteRef) => {
+    setSection("chat");
+    setFocusHeading(false);
+    setIncomingNote((prev) => ({ note, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
+
+  const openSettings = useCallback(() => {
+    select("settings", false);
+  }, [select]);
+
+  const welcoming = boot.state === "ready" && !boot.prefs.welcomeDone;
+
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
+      if (welcoming) return;
       if (!event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
       if (event.key.toLowerCase() === "k") {
         event.preventDefault();
@@ -78,9 +102,24 @@ export function App() {
     return () => {
       window.removeEventListener("keydown", onKey, true);
     };
-  }, [select]);
+  }, [select, welcoming]);
 
   if (boot.state === "failed") return <StartupError error={boot.error} />;
+
+  if (welcoming) {
+    return (
+      <Welcome
+        info={boot.info}
+        prefs={boot.prefs}
+        ollama={ollama}
+        onPreferencesSaved={setPrefs}
+        onDone={(next, then) => {
+          setPrefs(next);
+          select(then, true);
+        }}
+      />
+    );
+  }
 
   return (
     <ApprovalProvider>
@@ -103,9 +142,9 @@ export function App() {
               onModelUsed={(model) => {
                 setPrefs({ ...boot.prefs, defaultModel: model });
               }}
-              onOpenSettings={() => {
-                select("settings", false);
-              }}
+              onOpenSettings={openSettings}
+              onOpenNote={showNote}
+              incomingNote={incomingNote}
               focusOnMount={focusHeading}
             />
           ) : section === "notes" ? (
@@ -116,6 +155,7 @@ export function App() {
               onSearch={() => {
                 setSearching(true);
               }}
+              onAttachToChat={attachToChat}
             />
           ) : (
             <SettingsSection
@@ -135,11 +175,8 @@ export function App() {
             onClose={() => {
               setSearching(false);
             }}
-            onOpen={(noteId) => {
-              setSearching(false);
-              setSection("notes");
-              setFocusHeading(false);
-              setOpenNote((prev) => ({ noteId, seq: (prev?.seq ?? 0) + 1 }));
+            onOpen={(note) => {
+              showNote(note.id);
             }}
           />
         )}

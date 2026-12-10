@@ -37,6 +37,10 @@ import type { NoteVersionText } from "./bindings/NoteVersionText";
 import type { NotesExport } from "./bindings/NotesExport";
 import type { SearchHit } from "./bindings/SearchHit";
 import type { SearchIndexStatus } from "./bindings/SearchIndexStatus";
+import type { DataCounts } from "./bindings/DataCounts";
+import type { DataExport } from "./bindings/DataExport";
+import type { Diagnostics } from "./bindings/Diagnostics";
+import type { MessageAttachment } from "./bindings/MessageAttachment";
 
 export type {
   ApiError,
@@ -72,6 +76,10 @@ export type {
   NotesExport,
   SearchHit,
   SearchIndexStatus,
+  DataCounts,
+  DataExport,
+  Diagnostics,
+  MessageAttachment,
 };
 
 /** Where replies come from: `ollama` on this PC, `anthropic` in the cloud. */
@@ -129,6 +137,8 @@ export const api = {
   setTheme: (theme: ThemePreference) => recorded(invoke<Preferences>("set_theme", { theme })),
   setOllamaUrl: (url: string) => recorded(invoke<Preferences>("set_ollama_url", { url })),
   ollamaStatus: () => invoke<OllamaStatus>("ollama_status"),
+  /** Records that the welcome screen was closed; it is not shown again. */
+  finishWelcome: () => recorded(invoke<Preferences>("finish_welcome")),
 
   conversations: (query: string) => invoke<Conversation[]>("conversations", { query }),
   messages: (conversationId: string) => invoke<Message[]>("messages", { conversationId }),
@@ -136,11 +146,13 @@ export const api = {
    * Resolves with the reply in its final state; progress arrives on `onEvent`
    * first. A cloud model rejects with `approval_required` and the consent
    * screen first; `exclude` lists messages the user left out of it.
+   * `notes` attaches notes by id: a copy of each goes with the message.
    */
   sendMessage: (
     conversationId: string | null,
     choice: ModelChoice,
     text: string,
+    notes: string[],
     exclude: string[],
     onEvent: (event: ChatEvent) => void,
   ) =>
@@ -150,6 +162,7 @@ export const api = {
         provider: choice.provider,
         model: choice.model,
         text,
+        notes,
         exclude,
         onEvent: channel(onEvent),
       }),
@@ -177,6 +190,9 @@ export const api = {
     recorded(
       invoke<Conversation>("set_conversation_model", { conversationId, provider: choice.provider, model: choice.model }),
     ),
+  /** A finished reply becomes a new note, titled after its conversation. */
+  saveReplyAsNote: (messageId: string, folderId: string | null) =>
+    recorded(invoke<Note>("save_reply_as_note", { messageId, folderId })),
   /** Sensitive: rejects with `approval_required` unless a grant covers it. */
   deleteConversation: (conversationId: string) => recorded(invoke<null>("delete_conversation", { conversationId })),
 
@@ -233,4 +249,11 @@ export const api = {
   exportNote: (noteId: string) => recorded(invoke<NotesExport>("export_note", { noteId })),
   /** Every note, or one folder and what is in it. Sensitive: rejects with `approval_required` unless a grant covers it. */
   exportNotes: (folderId: string | null) => recorded(invoke<NotesExport>("export_notes", { folderId })),
+
+  /** Everything except provider keys, as one ZIP. Sensitive: rejects with `approval_required` unless a grant covers it. */
+  exportAllData: () => recorded(invoke<DataExport>("export_all_data")),
+  /** Checks the database, index, audit chain and Ollama now. */
+  diagnostics: () => invoke<Diagnostics>("diagnostics"),
+  /** The report and the log files as a ZIP. Sensitive. */
+  saveDiagnostics: () => recorded(invoke<DataExport>("save_diagnostics")),
 };

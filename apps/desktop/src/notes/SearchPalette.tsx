@@ -1,12 +1,22 @@
 import { Fragment, useEffect, useId, useRef, useState } from "react";
 
-import { api, toUiError, type Folder, type SearchHit } from "../api/client";
+import { api, toUiError, type Folder, type NoteSummary, type SearchHit } from "../api/client";
 import { shortDate } from "../chat/format";
 
 interface Props {
-  onOpen: (noteId: string) => void;
+  onOpen: (note: NoteSummary) => void;
   onClose: () => void;
+  /**
+   * `attach` picks a note to send with a chat message: the empty box lists
+   * the most recent notes, and notes in `skip` (already attached) are left
+   * out. `open` (the default) is the Ctrl+K search.
+   */
+  mode?: "open" | "attach";
+  skip?: readonly string[];
 }
+
+/** Recent notes listed in attach mode before anything is typed. */
+const RECENT_NOTES = 8;
 
 /** How long typing must pause before searching. */
 const SEARCH_DELAY_MS = 120;
@@ -16,7 +26,10 @@ const SEARCH_DELAY_MS = 120;
  * word typed must appear (as a word or the start of one); titles count more
  * than text. Arrow keys move, Enter opens, Escape closes.
  */
-export function SearchPalette({ onOpen, onClose }: Props) {
+export function SearchPalette({ onOpen, onClose, mode = "open", skip = [] }: Props) {
+  const attach = mode === "attach";
+  const title = attach ? "Attach a note" : "Search notes";
+  const verb = attach ? "attaches" : "opens";
   const ref = useRef<HTMLDialogElement>(null);
   const listId = useId();
   const [query, setQuery] = useState("");
@@ -24,6 +37,7 @@ export function SearchPalette({ onOpen, onClose }: Props) {
   const [folders, setFolders] = useState<Folder[]>([]);
   const [active, setActive] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [recent, setRecent] = useState<SearchHit[] | null>(null);
 
   useEffect(() => {
     const dialog = ref.current;
@@ -33,6 +47,20 @@ export function SearchPalette({ onOpen, onClose }: Props) {
       dialog?.close();
     };
   }, []);
+
+  useEffect(() => {
+    if (!attach) return;
+    api.notes().then(
+      (notes) => {
+        setRecent(notes.slice(0, RECENT_NOTES + skip.length).map((note) => ({ note, snippet: "" })));
+      },
+      (e: unknown) => {
+        setError(toUiError(e).message);
+      },
+    );
+    // Listed once, when the picker opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [attach]);
 
   useEffect(() => {
     if (!query.trim()) return;
@@ -56,8 +84,9 @@ export function SearchPalette({ onOpen, onClose }: Props) {
     };
   }, [query]);
 
-  // Results stay hidden while the box is empty.
-  const shown = query.trim() ? hits : null;
+  // Results stay hidden while the box is empty, except recent notes when attaching.
+  const found = query.trim() ? hits : recent;
+  const shown = found?.filter((h) => !skip.includes(h.note.id)).slice(0, query.trim() ? undefined : RECENT_NOTES) ?? null;
   const words = query.split(/\s+/).filter(Boolean);
   const folderName = (id: string | null) => folders.find((f) => f.id === id)?.name;
 
@@ -78,7 +107,7 @@ export function SearchPalette({ onOpen, onClose }: Props) {
     } else if (e.key === "Enter") {
       e.preventDefault();
       const hit = hits[active];
-      if (hit) onOpen(hit.note.id);
+      if (hit) onOpen(hit.note);
     }
   }
 
@@ -87,7 +116,7 @@ export function SearchPalette({ onOpen, onClose }: Props) {
     <dialog
       ref={ref}
       className="palette"
-      aria-label="Search notes"
+      aria-label={title}
       onCancel={(e) => {
         e.preventDefault();
         onClose();
@@ -98,13 +127,13 @@ export function SearchPalette({ onOpen, onClose }: Props) {
     >
       <div className="palette-field">
         <span className="label" aria-hidden="true">
-          Search notes
+          {title}
         </span>
         <input
           className="palette-input"
           type="search"
           role="combobox"
-          aria-label="Search notes"
+          aria-label={title}
           aria-expanded={Boolean(shown?.length)}
           aria-controls={listId}
           aria-activedescendant={shown?.length ? optionId(active) : undefined}
@@ -134,7 +163,7 @@ export function SearchPalette({ onOpen, onClose }: Props) {
               setActive(i);
             }}
             onClick={() => {
-              onOpen(hit.note.id);
+              onOpen(hit.note);
             }}
           >
             <span className="palette-hit-title">
@@ -153,10 +182,14 @@ export function SearchPalette({ onOpen, onClose }: Props) {
       </ul>
       <p className="palette-foot mono hint" aria-live="polite">
         {shown === null
-          ? "Type to search every note · Enter opens · Esc closes"
+          ? `Type to search every note · Enter ${verb} · Esc closes`
           : shown.length === 0
-            ? `No note contains every word of “${query.trim()}”.`
-            : `${String(shown.length)} ${shown.length === 1 ? "note" : "notes"} · ↑↓ to move · Enter opens`}
+            ? query.trim()
+              ? `No note contains every word of “${query.trim()}”.`
+              : "No notes to attach yet. Write one in Notes first."
+            : query.trim()
+              ? `${String(shown.length)} ${shown.length === 1 ? "note" : "notes"} · ↑↓ to move · Enter ${verb}`
+              : `Recent notes · type to search · ↑↓ to move · Enter ${verb}`}
       </p>
     </dialog>
   );

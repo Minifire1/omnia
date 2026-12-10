@@ -7,13 +7,14 @@ import {
   type Conversation,
   type Message,
   type ModelChoice,
+  type Note,
   type OllamaStatus,
   type UiError,
 } from "../api/client";
 import { useApproval } from "../permissions/ApprovalProvider";
 import type { CloudCheck } from "../shell/cloud";
 import type { OllamaCheck } from "../shell/ollama";
-import { Composer } from "./Composer";
+import { Composer, type NoteRef } from "./Composer";
 import { ConversationHeader } from "./ConversationHeader";
 import { ConversationList } from "./ConversationList";
 import { OllamaNotice } from "./OllamaNotice";
@@ -26,6 +27,10 @@ interface Props {
   defaultModel: string | null;
   onModelUsed: (model: string) => void;
   onOpenSettings: () => void;
+  /** Opens a note in the Notes section. */
+  onOpenNote: (noteId: string) => void;
+  /** A note the Notes section asked to attach to the next message. */
+  incomingNote?: { note: NoteRef; seq: number } | null;
   focusOnMount: boolean;
 }
 
@@ -39,7 +44,16 @@ interface LiveReply {
 
 const SEARCH_DELAY_MS = 150;
 
-export function ChatSection({ ollama, cloud, defaultModel, onModelUsed, onOpenSettings, focusOnMount }: Props) {
+export function ChatSection({
+  ollama,
+  cloud,
+  defaultModel,
+  onModelUsed,
+  onOpenSettings,
+  onOpenNote,
+  incomingNote = null,
+  focusOnMount,
+}: Props) {
   const withApproval = useApproval();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [query, setQuery] = useState("");
@@ -51,6 +65,8 @@ export function ChatSection({ ollama, cloud, defaultModel, onModelUsed, onOpenSe
   const [error, setError] = useState<UiError | null>(null);
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(new Set());
   const [draftSending, setDraftSending] = useState(false);
+  /** Replies saved as notes in this session, by message id. */
+  const [savedNotes, setSavedNotes] = useState<ReadonlyMap<string, Note>>(new Map());
 
   // Refs let stream callbacks, which outlive renders, see the current view.
   const selectedRef = useRef<string | null>(null);
@@ -209,14 +225,15 @@ export function ChatSection({ ollama, cloud, defaultModel, onModelUsed, onOpenSe
     [setBusy],
   );
 
-  async function send(text: string): Promise<boolean> {
+  async function send(text: string, notes: NoteRef[]): Promise<boolean> {
     if (!choice) return false;
     setError(null);
     const conversationId = selectedId;
     if (conversationId === null) setDraftSending(true);
+    const noteIds = notes.map((n) => n.id);
     try {
       const run = (exclude: string[]) =>
-        api.sendMessage(conversationId, choice, text, exclude, eventHandler(conversationId === null));
+        api.sendMessage(conversationId, choice, text, noteIds, exclude, eventHandler(conversationId === null));
       // A cloud message shows the consent screen first; local ones never ask.
       const pending = choice.provider === "anthropic" ? withApproval(run) : run([]);
       if (choice.provider === "ollama") onModelUsed(choice.model);
@@ -249,6 +266,19 @@ export function ChatSection({ ollama, cloud, defaultModel, onModelUsed, onOpenSe
       if (toCloud) cloud.refresh();
     }
   }
+
+  // Stable, so streaming text does not re-render every turn.
+  const saveAsNote = useCallback((message: Message) => {
+    setError(null);
+    api.saveReplyAsNote(message.id, null).then(
+      (note) => {
+        setSavedNotes((prev) => new Map(prev).set(message.id, note));
+      },
+      (e: unknown) => {
+        setError(toUiError(e));
+      },
+    );
+  }, []);
 
   function stop() {
     if (!selectedId) return;
@@ -396,6 +426,9 @@ export function ChatSection({ ollama, cloud, defaultModel, onModelUsed, onOpenSe
                 : null
             }
             onOpenSettings={onOpenSettings}
+            onOpenNote={onOpenNote}
+            savedNotes={savedNotes}
+            onSaveAsNote={saveAsNote}
           />
         ) : (
           <div className="transcript transcript-empty">
@@ -413,12 +446,7 @@ export function ChatSection({ ollama, cloud, defaultModel, onModelUsed, onOpenSe
             )}
           </div>
         )}
-        <Composer
-          busy={busy}
-          blockedReason={blockedReason}
-          onSend={send}
-          onStop={stop}
-        />
+        <Composer busy={busy} blockedReason={blockedReason} onSend={send} onStop={stop} incoming={incomingNote} />
       </section>
     </div>
   );

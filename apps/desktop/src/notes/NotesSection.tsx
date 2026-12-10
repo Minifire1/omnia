@@ -17,6 +17,7 @@ interface Props {
   focusOnMount: boolean;
   open: OpenNote | null;
   onSearch: () => void;
+  onAttachToChat: (note: { id: string; title: string }) => void;
 }
 
 interface Notice {
@@ -42,7 +43,7 @@ function byRecent(a: NoteSummary, b: NoteSummary) {
   return b.updatedAt.localeCompare(a.updatedAt);
 }
 
-export function NotesSection({ focusOnMount, open, onSearch }: Props) {
+export function NotesSection({ focusOnMount, open, onSearch, onAttachToChat }: Props) {
   const heading = useRef<HTMLHeadingElement>(null);
   const withApproval = useApproval();
   const [notes, setNotes] = useState<NoteSummary[] | null>(null);
@@ -236,6 +237,7 @@ export function NotesSection({ focusOnMount, open, onSearch }: Props) {
             initial={current}
             folders={folders}
             onChanged={upsert}
+            onAttachToChat={onAttachToChat}
             onCreated={(note) => {
               upsert(note);
               setCurrent(note);
