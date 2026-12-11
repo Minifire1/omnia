@@ -16,6 +16,16 @@ const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const QUICK_TIMEOUT: Duration = Duration::from_secs(10);
 /// Error bodies are short JSON; never buffer an unbounded one.
 const MAX_ERROR_BODY: usize = 16 * 1024;
+/// The context OMNIA asks Ollama for, in tokens. Without it Ollama uses its
+/// own setting, which its app lets people raise to 128k: every model is then
+/// loaded with memory for 128k tokens, which on a 12 GB card pushes layers
+/// off the GPU and makes the first token take minutes.
+const MIN_CONTEXT: u64 = 8_192;
+const MAX_CONTEXT: u64 = 32_768;
+/// Room kept for the reply when its length has no token limit.
+const REPLY_ROOM: u64 = 8_192;
+/// The chat template's own tokens around the messages.
+const TEMPLATE_ROOM: u64 = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -177,15 +187,16 @@ impl Ollama {
         }
         #[derive(Serialize)]
         struct Options {
-            num_predict: u64,
+            num_ctx: u64,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            num_predict: Option<u64>,
         }
         #[derive(Serialize)]
         struct Request<'a> {
             model: &'a str,
             messages: Vec<Message<'a>>,
             stream: bool,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            options: Option<Options>,
+            options: Options,
         }
         let system = length.instruction().map(|content| Message { role: "system", content });
         let messages = system
@@ -198,7 +209,7 @@ impl Ollama {
                 content: &t.content,
             }))
             .collect();
-        let options = length.local_max_tokens().map(|num_predict| Options { num_predict });
+        let options = Options { num_ctx: context_window(length, history), num_predict: length.local_max_tokens() };
         let request = self
             .egress
             .post(&self.endpoint("api/chat"))?
@@ -266,6 +277,20 @@ impl Ollama {
         }
         AiError::Ollama { message }
     }
+}
+
+/// The context to load the model with: the conversation plus room for the
+/// reply, rounded up to a power of two so that a growing chat rarely makes
+/// Ollama reload the model, between [`MIN_CONTEXT`] and [`MAX_CONTEXT`].
+/// Past the maximum Ollama drops the oldest messages, as it always has.
+fn context_window(length: ReplyLength, history: &[ChatTurn]) -> u64 {
+    // About 4 characters per token in English; 3 leaves a margin for other
+    // languages and code.
+    let chars: usize =
+        length.instruction().map_or(0, str::len) + history.iter().map(|t| t.content.len()).sum::<usize>();
+    let prompt = chars as u64 / 3 + TEMPLATE_ROOM;
+    let reply = length.local_max_tokens().unwrap_or(REPLY_ROOM);
+    (prompt + reply).next_power_of_two().clamp(MIN_CONTEXT, MAX_CONTEXT)
 }
 
 /// Reads Ollama's `{"error": "..."}` body, or the start of whatever came back.
@@ -391,5 +416,23 @@ impl ReplyStream {
             }));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn turns(chars: usize) -> Vec<ChatTurn> {
+        vec![ChatTurn { role: Role::User, content: "x".repeat(chars) }]
+    }
+
+    #[test]
+    fn the_context_grows_with_the_chat_in_a_few_steps() {
+        assert_eq!(context_window(ReplyLength::Short, &turns(10)), 8_192, "short replies need less room");
+        assert_eq!(context_window(ReplyLength::Normal, &turns(10)), 16_384);
+        assert_eq!(context_window(ReplyLength::Normal, &turns(20_000)), 16_384);
+        assert_eq!(context_window(ReplyLength::Normal, &turns(30_000)), 32_768);
+        assert_eq!(context_window(ReplyLength::Long, &turns(10_000_000)), 32_768);
     }
 }
