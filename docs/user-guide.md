@@ -1,6 +1,6 @@
 # OMNIA user guide
 
-OMNIA 1.0 is a workspace for talking with AI models and keeping notes, on your own Windows PC.
+OMNIA 1.1 is a workspace for talking with AI models and keeping notes, on your own Windows PC.
 It works offline with local models. A cloud model (Anthropic Claude) is optional, and nothing is
 ever sent to it without you seeing and allowing that exact request.
 
@@ -25,18 +25,42 @@ Installing a newer version over an older one keeps your data.
 | `Ctrl+N` | New conversation (in Chat) or new note (in Notes) |
 | `Ctrl+S` | Save the note now (it also saves on its own) |
 | `Enter`, `Shift+Enter` | Send the message, new line |
-| `Esc` in the message box | Stop the reply |
+| `Esc` in the message box | Stop the reply (same as **Stop generating**) |
+| `Enter`, `Esc` while editing a message | Send it again, cancel the edit |
 | `Ctrl +`, `Ctrl −`, `Ctrl 0` | Make everything larger, smaller, normal size |
 
 ## Chat
 
-Pick a model from the list above the message box and type. Replies stream in and can be stopped.
-Conversations are kept on the left; they can be searched, renamed and deleted (deleting asks).
+Pick a model from the list above the message box and type. Replies stream in; **Stop generating**
+(or `Esc`) stops one and keeps what was written so far. Conversations are kept on the left; they
+can be searched, renamed (**Rename** above the conversation) and deleted (deleting asks).
+
+Under each message:
+
+- **Copy** puts the text on the clipboard: your message as typed, a reply as Markdown.
+- **Edit** on one of your messages lets you change it and send it again. The new text gets a new
+  reply, and every message after the one you edited is removed. Notes attached to it go again.
+- **Regenerate** on the last reply writes it again with the conversation's model. The old reply
+  is replaced; what a Claude reply cost still counts against your cap.
+- **Continue** appears when a reply stopped at the length limit ("Cut off at the reply length
+  limit"). The model picks up where it stopped and the text is added to the same reply.
+
+**Reply length** (Settings → Chat) sets how long replies should be, for every model:
+
+| Setting | What models are asked | Longest reply |
+| --- | --- | --- |
+| Short | to answer in a few sentences | about 4,000 tokens on this PC, 8,000 with Claude |
+| Normal (default) | nothing: the model decides | Ollama's own limit on this PC, 16,000 with Claude |
+| Long | for full, detailed answers | Ollama's own limit on this PC, 32,000 with Claude |
+
+The limit counts a model's reasoning too. A longer limit raises the most a Claude reply can cost,
+which the consent screen shows before you allow it.
 
 **Claude (optional).** In Settings → Cloud models, paste an Anthropic API key and set a monthly
 cap. The key is kept in Windows Credential Manager. Claude models then appear in the model list.
 Before each message to Claude, OMNIA shows the full request, what it may cost and what is left of
 your cap; you can leave earlier messages out. Nothing is sent until you choose **Allow once**.
+Regenerate, Edit and Continue ask the same way when the conversation uses Claude.
 
 ## Notes
 

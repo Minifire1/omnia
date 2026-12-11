@@ -27,14 +27,15 @@ import type {
   Message,
   Note,
   OllamaStatus,
+  ReplyLength,
   ThemePreference,
   UsageEntry,
 } from "../api/client";
 
 export const INFO: AppInfo = {
-  apiVersion: 6,
-  appVersion: "1.0.0",
-  schemaVersion: 6,
+  apiVersion: 7,
+  appVersion: "1.1.1",
+  schemaVersion: 7,
   dataDir: "C:\\Users\\test\\AppData\\Local\\OMNIA",
   logsDir: "C:\\Users\\test\\AppData\\Local\\OMNIA\\logs",
   auditChain: { intact: true, rows: 0, problem: null, problemSeq: null, checkedAt: "2026-12-08T17:00:00.000Z" },
@@ -63,7 +64,19 @@ export type ReplyScript =
   | { kind: "reply"; thinking?: string[]; content: string[] }
   /** Streams `content`, then waits until stopped (or `release()`d). */
   | { kind: "hold"; content: string[] }
-  | { kind: "fail"; code: string; message: string; content?: string };
+  | { kind: "fail"; code: string; message: string; content?: string }
+  /** Streams `content`, then ends at the length limit (cut off). */
+  | { kind: "cutoff"; content: string[] };
+
+/** What the model is asked when a cut-off reply is continued, as crates/chat writes it. */
+export const CONTINUE_PROMPT =
+  "Your last reply was cut off. Continue it exactly where it stopped, without repeating anything or starting over.";
+const INSTRUCTIONS: Record<ReplyLength, string | null> = {
+  short:
+    "Keep your replies short: a few sentences or a brief list. Write more only when the question cannot be answered well in less.",
+  normal: null,
+  long: "Give full, detailed replies, with explanations and examples where they help.",
+};
 
 interface Options {
   startupError?: ApiError;
@@ -134,6 +147,7 @@ export function message(partial: Partial<Message> & Pick<Message, "conversationI
     errorMessage: null,
     evalCount: null,
     evalDurationMs: null,
+    cutOff: false,
     createdAt: now(),
     ...partial,
   };
@@ -144,6 +158,7 @@ export function fakeCore(options: Options = {}) {
   let ollamaUrl = "http://127.0.0.1:11434";
   let defaultModel = options.defaultModel ?? null;
   let welcomeDone = options.welcomeDone ?? true;
+  let replyLength: ReplyLength = "normal";
   /** What the model read for a message with notes attached, by message id. */
   const modelText = new Map<string, string>();
   let status = options.status ?? readyStatus();
@@ -272,8 +287,13 @@ export function fakeCore(options: Options = {}) {
       })),
       ...(text === null ? [] : [{ id: null, role: "user" as const, text: text.text, attachments: text.titles, included: true }]),
     ];
+    const instruction = INSTRUCTIONS[replyLength];
     const body = JSON.stringify(
-      { model, messages: turns.filter((t) => t.included).map((t) => ({ role: t.role, content: t.text })) },
+      {
+        model,
+        ...(instruction ? { system: instruction } : {}),
+        messages: turns.filter((t) => t.included).map((t) => ({ role: t.role, content: t.text })),
+      },
       null,
       2,
     );
@@ -292,7 +312,8 @@ export function fakeCore(options: Options = {}) {
       body,
       payloadHash: `hash-of-${String(body.length)}`,
       estimatedInputTokens: Math.ceil(body.length / 2),
-      maxOutputTokens: 16000,
+      maxOutputTokens: { short: 8000, normal: 16000, long: 32000 }[replyLength],
+      instruction,
       costLowNanoUsd: 1_000_000,
       costHighNanoUsd: CLOUD_WORST_NANO,
       budget: budget(),
@@ -349,7 +370,7 @@ export function fakeCore(options: Options = {}) {
     return { ...next };
   };
 
-  const prefs = () => ({ theme, ollamaUrl, defaultModel, welcomeDone });
+  const prefs = () => ({ theme, ollamaUrl, defaultModel, welcomeDone, replyLength });
   /** The notes attached to a message, and what the model reads for it, as crates/chat writes it. */
   const attach = (ids: string[], text: string) => {
     const found = [...new Set(ids)].map((id) => {
@@ -376,21 +397,27 @@ export function fakeCore(options: Options = {}) {
       provider: "ollama",
       reason: `Local: ${model}, chosen for this conversation`,
     },
+    /** A cut-off reply to continue: new text is added to it. */
+    extend: Message | null = null,
   ) {
     const emit = (event: ChatEvent) => {
       onEvent.onmessage(event);
     };
     const list = messages.get(conversation.id) ?? [];
-    const draft = message({
-      conversationId: conversation.id,
-      role: "assistant",
-      content: "",
-      model,
-      provider: route.provider,
-      routeReason: route.reason,
-      status: "streaming",
-    });
-    list.push(draft);
+    const earlier = extend?.content ?? "";
+    const draft = extend
+      ? { ...extend, status: "streaming" as const, cutOff: false, routeReason: route.reason }
+      : message({
+          conversationId: conversation.id,
+          role: "assistant",
+          content: "",
+          model,
+          provider: route.provider,
+          routeReason: route.reason,
+          status: "streaming",
+        });
+    if (extend) list[list.length - 1] = draft;
+    else list.push(draft);
     messages.set(conversation.id, list);
     conversation.updatedAt = now();
     emit({ kind: "started", conversation: { ...conversation }, user, reply: { ...draft } });
@@ -413,15 +440,16 @@ export function fakeCore(options: Options = {}) {
       if (script.kind === "hold") {
         await new Promise<void>((resolve) => held.set(conversation.id, resolve));
         held.delete(conversation.id);
-        final = { ...draft, content: script.content.join(""), status: "stopped" };
+        final = { ...draft, content: earlier + script.content.join(""), status: "stopped" };
       } else {
         final = {
           ...draft,
-          content: script.content.join(""),
+          content: earlier + script.content.join(""),
           thinking,
           status: "complete",
           evalCount: 42,
           evalDurationMs: 1000,
+          cutOff: script.kind === "cutoff",
         };
       }
     }
@@ -593,6 +621,10 @@ export function fakeCore(options: Options = {}) {
       }
       case "retry_reply": {
         const conversation = conversations.get(String(args.conversationId)) ?? fail("not_found", "Gone.");
+        const last = messages.get(conversation.id)?.at(-1);
+        if (last?.role !== "assistant" || last.status === "streaming") {
+          fail("invalid_input", "There is no finished reply at the end of this conversation to write again.");
+        }
         const provider = (args.provider as string | null) ?? conversation.provider;
         const model = (args.model as string | null) ?? conversation.model ?? "qwen3:8b";
         if (provider === "anthropic") {
@@ -612,6 +644,58 @@ export function fakeCore(options: Options = {}) {
         messages.get(conversation.id)?.pop();
         return reply(conversation, null, args.onEvent as Channel<ChatEvent>, model);
       }
+      case "edit_message": {
+        const conversation = conversations.get(String(args.conversationId)) ?? fail("not_found", "Gone.");
+        if (held.has(conversation.id)) fail("busy", "A reply is still being written in this conversation.");
+        const text = String(args.text);
+        if (!text.trim()) fail("invalid_input", "Write a message first.");
+        const list = messages.get(conversation.id) ?? [];
+        const index = list.findIndex((m) => m.id === args.messageId && m.role === "user");
+        if (index < 0) fail("invalid_input", "Only your own messages in this conversation can be edited and sent again.");
+        const original = list[index] as Message;
+        const model = conversation.model ?? "qwen3:8b";
+        let body: string | undefined;
+        if (conversation.provider === "anthropic") {
+          const kept = list.slice(0, index);
+          const removed = list.splice(index);
+          try {
+            body = consentGate(conversation, model, { text, titles: original.attachments.map((a) => a.title) }, (args.exclude as string[] | undefined) ?? [], `Cloud: ${model}, chosen for this conversation, approved by you`);
+          } finally {
+            list.splice(0, list.length, ...kept, ...removed);
+          }
+        } else {
+          record("provider.send", "ollama", "allow", "ordinary");
+        }
+        list.splice(index);
+        const user = message({ conversationId: conversation.id, role: "user", content: text, attachments: original.attachments });
+        list.push(user);
+        return conversation.provider === "anthropic"
+          ? reply(conversation, user, args.onEvent as Channel<ChatEvent>, model, {
+              provider: "anthropic",
+              reason: `Cloud: ${model}, chosen for this conversation, approved by you`,
+              body,
+            })
+          : reply(conversation, user, args.onEvent as Channel<ChatEvent>, model);
+      }
+      case "continue_reply": {
+        const conversation = conversations.get(String(args.conversationId)) ?? fail("not_found", "Gone.");
+        const last = messages.get(conversation.id)?.at(-1);
+        if (last?.role !== "assistant" || last.status !== "complete" || !last.cutOff) {
+          fail("invalid_input", "Only a reply that was cut off at the length limit can be continued.");
+        }
+        const model = conversation.model ?? "qwen3:8b";
+        if (conversation.provider === "anthropic") {
+          const reason = `Cloud: ${model}, chosen for this conversation, approved by you`;
+          const body = consentGate(conversation, model, { text: CONTINUE_PROMPT, titles: [] }, (args.exclude as string[] | undefined) ?? [], reason);
+          return reply(conversation, null, args.onEvent as Channel<ChatEvent>, model, { provider: "anthropic", reason, body }, last);
+        }
+        record("provider.send", "ollama", "allow", "ordinary");
+        return reply(conversation, null, args.onEvent as Channel<ChatEvent>, model, undefined, last);
+      }
+      case "set_reply_length":
+        replyLength = args.length as ReplyLength;
+        record("settings.write", "chat.reply_length", "allow", "ordinary");
+        return prefs();
       case "stop_reply": {
         const release = held.get(String(args.conversationId));
         release?.();

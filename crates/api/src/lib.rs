@@ -40,11 +40,11 @@ pub use permissions::{
 };
 pub use types::{
     AppInfo, ChatEvent, Conversation, Message, MessageAttachment, MessageRole, MessageStatus, MessageUsage, ModelInfo,
-    OllamaState, OllamaStatus, Preferences, ThemePreference,
+    OllamaState, OllamaStatus, Preferences, ReplyLength, ThemePreference,
 };
 
 /// Bumped on any breaking change to a command or a type in this crate.
-pub const API_VERSION: u32 = 6;
+pub const API_VERSION: u32 = 7;
 
 /// Audit rows returned per page.
 pub const AUDIT_PAGE_SIZE: u32 = 200;
@@ -155,7 +155,17 @@ impl Api {
             ollama_url: self.ollama()?.base_url().as_str().trim_end_matches('/').to_owned(),
             default_model: self.store.get_setting(DEFAULT_MODEL_KEY)?,
             welcome_done: self.store.get_setting(WELCOME_KEY)?.is_some(),
+            reply_length: self.chat.reply_length()?.into(),
         })
+    }
+
+    /// Sets how long replies should be. Applies to every reply written from
+    /// now on, local and cloud.
+    pub fn set_reply_length(&self, length: ReplyLength) -> Result<Preferences, ApiError> {
+        let length = omnia_ai::ReplyLength::from(length);
+        self.write_setting(omnia_chat::REPLY_LENGTH_KEY, length.as_str())?;
+        tracing::info!(length = length.as_str(), "reply length saved");
+        self.preferences()
     }
 
     /// Records that the welcome screen was closed, so it is not shown again.
@@ -215,13 +225,7 @@ impl Api {
     pub fn messages(&self, conversation_id: &str) -> Result<Vec<Message>, ApiError> {
         let rows = self.chat.messages(conversation_id)?;
         let usage = self.store.conversation_usage(conversation_id)?;
-        Ok(rows
-            .into_iter()
-            .map(|row| {
-                let found = usage.iter().find(|u| u.message_id.as_deref() == Some(row.id.as_str()));
-                Message::from(row).with_usage(found)
-            })
-            .collect())
+        Ok(rows.into_iter().map(|row| Message::from(row).with_usage(&usage)).collect())
     }
 
     /// Sends a message (starting a new conversation when `conversation_id`
@@ -323,7 +327,8 @@ impl Api {
         Ok(note.into())
     }
 
-    /// Writes a new reply in place of a failed or interrupted last one.
+    /// Writes a new reply in place of the last one: "Retry" after a failed or
+    /// interrupted reply, "Regenerate" after a finished or stopped one.
     /// With no `provider` the conversation's own model writes it; a cloud
     /// model here is a one-off ("Try with Claude") that leaves the
     /// conversation's model as it was, and asks for consent like a send.
@@ -362,11 +367,80 @@ impl Api {
         self.finish_cloud_reply(reply)
     }
 
+    /// Replaces one of the user's messages with `text` and writes a new reply
+    /// with the conversation's model ("Edit and resend"). Every message after
+    /// the edited one is deleted. A cloud model asks for consent first, like
+    /// a send; `exclude` lists messages the user left out of it.
+    pub async fn edit_message(
+        &self,
+        conversation_id: &str,
+        message_id: &str,
+        text: &str,
+        exclude: &[String],
+        mut on_event: impl FnMut(ChatEvent) + Send,
+    ) -> Result<Message, ApiError> {
+        let route = self.conversation_route(conversation_id)?;
+        let mut sink = |update: omnia_chat::Update| on_event(update.into());
+        if !route.cloud {
+            let ollama = self.ollama()?;
+            let permit = self.authorize_send(Some(conversation_id))?;
+            return Ok(self
+                .chat
+                .edit_with(Backend::Local(&ollama), &permit, conversation_id, message_id, &route, text, &mut sink)
+                .await?
+                .into());
+        }
+        let plan = self.chat.plan_edit(conversation_id, message_id, &route.model, text, exclude)?;
+        let approved = self.approve_cloud(&plan, &route, Some(conversation_id), exclude)?;
+        let call =
+            CloudCall { client: &self.anthropic, key: &approved.key, exclude, reservation: approved.reservation };
+        let reply = self
+            .chat
+            .edit_with(Backend::Cloud(call), &approved.permit, conversation_id, message_id, &route, text, &mut sink)
+            .await?;
+        self.finish_cloud_reply(reply)
+    }
+
+    /// Continues the last reply after it was cut off at its length limit,
+    /// with the conversation's model. What the model writes is added to the
+    /// same reply. A cloud model asks for consent first.
+    pub async fn continue_reply(
+        &self,
+        conversation_id: &str,
+        exclude: &[String],
+        mut on_event: impl FnMut(ChatEvent) + Send,
+    ) -> Result<Message, ApiError> {
+        let route = self.conversation_route(conversation_id)?;
+        let mut sink = |update: omnia_chat::Update| on_event(update.into());
+        if !route.cloud {
+            let ollama = self.ollama()?;
+            let permit = self.authorize_send(Some(conversation_id))?;
+            return Ok(self
+                .chat
+                .continue_with(Backend::Local(&ollama), &permit, conversation_id, &route, &mut sink)
+                .await?
+                .into());
+        }
+        let plan = self.chat.plan_continue(conversation_id, &route.model, exclude)?;
+        let approved = self.approve_cloud(&plan, &route, Some(conversation_id), exclude)?;
+        let call =
+            CloudCall { client: &self.anthropic, key: &approved.key, exclude, reservation: approved.reservation };
+        let reply =
+            self.chat.continue_with(Backend::Cloud(call), &approved.permit, conversation_id, &route, &mut sink).await?;
+        self.finish_cloud_reply(reply)
+    }
+
+    /// Where the conversation's own model is.
+    fn conversation_route(&self, conversation_id: &str) -> Result<omnia_chat::Route, ApiError> {
+        let conversation = self.chat.conversation(conversation_id)?;
+        let model = conversation.model.ok_or(omnia_chat::ChatError::NoModel)?;
+        self.route(&conversation.provider, &model, false, false)
+    }
+
     fn finish_cloud_reply(&self, reply: omnia_store::MessageRow) -> Result<Message, ApiError> {
         self.note_cloud_outcome(reply.error_code.as_deref());
         let usage = self.store.conversation_usage(&reply.conversation_id)?;
-        let found = usage.iter().find(|u| u.message_id.as_deref() == Some(reply.id.as_str()));
-        Ok(Message::from(reply.clone()).with_usage(found))
+        Ok(Message::from(reply).with_usage(&usage))
     }
 
     /// Stops the reply being written in the conversation. Returns false if none was.

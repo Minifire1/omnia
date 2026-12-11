@@ -201,6 +201,13 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
               PRIMARY KEY (message_id, position)
           ) STRICT;",
     },
+    Migration {
+        version: 7,
+        name: "message_cut_off",
+        // A reply that stopped because it reached its token limit (v1.1.1),
+        // so the UI can offer to continue it. Older replies are not marked.
+        sql: "ALTER TABLE messages ADD COLUMN cut_off INTEGER NOT NULL DEFAULT 0 CHECK (cut_off IN (0, 1));",
+    },
 ];
 
 /// The schema version this build of OMNIA writes.
@@ -340,7 +347,7 @@ mod tests {
         .unwrap();
         tx.commit().unwrap();
 
-        assert_eq!(migrate(&mut conn).unwrap(), 1);
+        assert_eq!(migrate(&mut conn).unwrap(), LATEST_SCHEMA_VERSION - 5);
         let (title, revision): (String, i64) = conn
             .query_row("SELECT title, revision FROM notes WHERE id = 'n1'", [], |r| Ok((r.get(0)?, r.get(1)?)))
             .unwrap();
@@ -356,6 +363,30 @@ mod tests {
         conn.execute("DELETE FROM conversations WHERE id = 'c1'", []).unwrap();
         let left: i64 = conn.query_row("SELECT count(*) FROM message_attachments", [], |r| r.get(0)).unwrap();
         assert_eq!(left, 0, "attachments go with their message");
+    }
+
+    #[test]
+    fn upgrades_a_version_6_database_leaving_old_replies_not_cut_off() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let tx = conn.transaction().unwrap();
+        for m in &MIGRATIONS[..6] {
+            tx.execute_batch(m.sql).unwrap();
+        }
+        tx.pragma_update(None, "user_version", 6).unwrap();
+        tx.execute("INSERT INTO conversations (id, title, model) VALUES ('c1', 'Old chat', 'qwen3:8b')", []).unwrap();
+        tx.execute(
+            "INSERT INTO messages (id, conversation_id, role, content, status)
+             VALUES ('m1', 'c1', 'assistant', 'Hi', 'complete')",
+            [],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+
+        assert_eq!(migrate(&mut conn).unwrap(), LATEST_SCHEMA_VERSION - 6);
+        let (content, cut_off): (String, i64) = conn
+            .query_row("SELECT content, cut_off FROM messages WHERE id = 'm1'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((content.as_str(), cut_off), ("Hi", 0));
     }
 
     #[test]

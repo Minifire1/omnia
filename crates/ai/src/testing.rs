@@ -33,6 +33,9 @@ pub enum ChatScript {
     StallAfter(Vec<String>),
     /// A 302 to another host.
     Redirect(String),
+    /// These content chunks, then `done_reason: length`: the reply reached
+    /// its token limit.
+    CutOff(Vec<String>),
 }
 
 impl ChatScript {
@@ -174,6 +177,18 @@ async fn stream_chat(socket: &mut TcpStream, model: &str, script: ChatScript) ->
             write_chunk(socket, &(done.to_string() + "\n")).await?;
             socket.write_all(b"0\r\n\r\n").await
         }
+        ChatScript::CutOff(content) => {
+            start_stream(socket).await?;
+            for c in &content {
+                write_chunk(socket, &line(json!({ "role": "assistant", "content": c }))).await?;
+            }
+            let done = json!({
+                "model": model, "message": { "role": "assistant", "content": "" }, "done": true,
+                "done_reason": "length", "eval_count": content.len() * 3, "eval_duration": 250_000_000u64
+            });
+            write_chunk(socket, &(done.to_string() + "\n")).await?;
+            socket.write_all(b"0\r\n\r\n").await
+        }
         ChatScript::ErrorAfter(content, message) => {
             start_stream(socket).await?;
             for c in &content {
@@ -288,6 +303,8 @@ pub enum CloudScript {
     ErrorEvent(Vec<String>, String),
     /// These content pieces, then silence with the connection held open.
     StallAfter(Vec<String>),
+    /// These content pieces, then `stop_reason: max_tokens`.
+    MaxTokens(Vec<String>),
 }
 
 impl CloudScript {
@@ -501,6 +518,11 @@ async fn stream_cloud(socket: &mut TcpStream, script: CloudScript) -> std::io::R
                 tokio::time::sleep(chunk_delay).await;
             }
             write_chunk(socket, &finish("end_turn", output_tokens)).await?;
+            socket.write_all(b"0\r\n\r\n").await
+        }
+        CloudScript::MaxTokens(content) => {
+            start_sse(socket).await?;
+            write_chunk(socket, &(start(500) + &text_block(&content) + &finish("max_tokens", 200))).await?;
             socket.write_all(b"0\r\n\r\n").await
         }
         CloudScript::Refusal(content) => {

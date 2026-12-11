@@ -18,7 +18,7 @@ use omnia_kernel::{Egress, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{AiError, ChatChunk, ChatTurn, ReplyStats, TokenUsage};
+use crate::{AiError, ChatChunk, ChatTurn, ReplyLength, ReplyStats, TokenUsage};
 
 /// The provider id the security policy and the database use.
 pub const PROVIDER: &str = "anthropic";
@@ -109,10 +109,10 @@ impl CloudModel {
     }
 
     /// The cost range of a request with about `input_tokens` of prompt:
-    /// from a one-token reply to the longest reply allowed.
-    pub fn estimate(&self, input_tokens: u64) -> (i64, i64) {
+    /// from a one-token reply to the longest reply it allows.
+    pub fn estimate(&self, input_tokens: u64, max_output_tokens: u64) -> (i64, i64) {
         let usage = |output| TokenUsage { input: input_tokens, output, ..TokenUsage::default() };
-        (self.cost(&usage(1)), self.cost(&usage(MAX_OUTPUT_TOKENS)))
+        (self.cost(&usage(1)), self.cost(&usage(max_output_tokens)))
     }
 }
 
@@ -129,6 +129,10 @@ pub struct PreparedRequest {
     /// OMNIA's own estimate of the prompt's size. The exact count would
     /// need the text to be sent to Anthropic first, which consent forbids.
     pub estimated_input_tokens: u64,
+    /// The `max_tokens` the body asks for.
+    pub max_output_tokens: u64,
+    /// The system prompt the body carries: the reply length's instruction.
+    pub system: Option<String>,
 }
 
 /// BLAKE3 of a request body, hex. Approvals are bound to it.
@@ -136,10 +140,17 @@ pub fn payload_hash(body: &[u8]) -> String {
     blake3::hash(body).to_hex().to_string()
 }
 
-/// Builds the request for `model` with these turns. Deterministic: the same
-/// inputs always give the same bytes, so the same request re-built after
-/// approval has the same digest.
+/// Builds the request for `model` with these turns, at the default reply
+/// length. See [`prepare_with`].
 pub fn prepare(model: &str, turns: &[ChatTurn]) -> PreparedRequest {
+    prepare_with(model, ReplyLength::default(), turns)
+}
+
+/// Builds the request for `model` with these turns and the reply length's
+/// instruction and limit. Deterministic: the same inputs always give the
+/// same bytes, so the same request re-built after approval has the same
+/// digest.
+pub fn prepare_with(model: &str, length: ReplyLength, turns: &[ChatTurn]) -> PreparedRequest {
     #[derive(Serialize)]
     struct Thinking {
         r#type: &'static str,
@@ -151,22 +162,29 @@ pub fn prepare(model: &str, turns: &[ChatTurn]) -> PreparedRequest {
         max_tokens: u64,
         stream: bool,
         thinking: Thinking,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        system: Option<&'a str>,
         messages: &'a [ChatTurn],
     }
+    let instruction = length.instruction();
     let body = Body {
         model,
-        max_tokens: MAX_OUTPUT_TOKENS,
+        max_tokens: length.cloud_max_tokens(),
         stream: true,
         // Adaptive thinking is the only mode current models accept; the
         // summary fills the same "Reasoning" panel local models use.
         thinking: Thinking { r#type: "adaptive", display: "summarized" },
+        system: instruction,
         messages: turns,
     };
     let body = serde_json::to_string_pretty(&body).expect("serializable");
+    let instruction_tokens = instruction.map_or(0, |i| (i.len() as u64).div_ceil(2));
     PreparedRequest {
         model: model.to_owned(),
         hash: payload_hash(body.as_bytes()),
-        estimated_input_tokens: estimate_tokens(turns),
+        estimated_input_tokens: estimate_tokens(turns) + instruction_tokens,
+        max_output_tokens: length.cloud_max_tokens(),
+        system: instruction.map(Into::into),
         body,
     }
 }
@@ -523,6 +541,24 @@ mod tests {
     }
 
     #[test]
+    fn the_reply_length_sets_the_instruction_and_the_limit() {
+        let normal = prepare_with("claude-opus-5-5", ReplyLength::Normal, &turns());
+        assert_eq!(normal, prepare("claude-opus-5-5", &turns()), "normal is the default request");
+        assert_eq!(normal.max_output_tokens, MAX_OUTPUT_TOKENS);
+
+        let short = prepare_with("claude-opus-5-5", ReplyLength::Short, &turns());
+        let body: Value = serde_json::from_str(&short.body).unwrap();
+        assert_eq!(body["max_tokens"], ReplyLength::Short.cloud_max_tokens());
+        assert_eq!(body["system"], ReplyLength::Short.instruction().unwrap());
+        assert_eq!(short.max_output_tokens, ReplyLength::Short.cloud_max_tokens());
+        assert!(short.estimated_input_tokens > normal.estimated_input_tokens, "the instruction counts");
+        assert_ne!(short.hash, normal.hash);
+
+        let long = prepare_with("claude-opus-5-5", ReplyLength::Long, &turns());
+        assert_eq!(long.max_output_tokens, 32_000);
+    }
+
+    #[test]
     fn the_digest_changes_when_anything_changes() {
         let base = prepare("claude-opus-5-5", &turns()).hash;
         let mut edited = turns();
@@ -547,9 +583,10 @@ mod tests {
         let long = TokenUsage { input: 100_001, output: 1_000, ..TokenUsage::default() };
         assert_eq!(haiku.cost(&long), 100_001 * 500 + 1_000 * 2_500, "over it: long-prompt prices");
 
-        let (low, high) = opus.estimate(1_000);
+        let (low, high) = opus.estimate(1_000, MAX_OUTPUT_TOKENS);
         assert_eq!(low, 1_000 * 4_000 + 20_000);
         assert_eq!(high, 1_000 * 4_000 + MAX_OUTPUT_TOKENS as i64 * 20_000);
+        assert_eq!(opus.estimate(1_000, 8_000).1, 1_000 * 4_000 + 8_000 * 20_000, "a shorter limit costs less");
         assert!(model("gpt-4").is_none());
     }
 

@@ -6,7 +6,7 @@ use std::time::Duration;
 use omnia_kernel::{Egress, Url};
 use serde::{Deserialize, Serialize};
 
-use crate::AiError;
+use crate::{AiError, ReplyLength};
 
 /// Loading a large model from disk can take minutes before the first token.
 const DEFAULT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -155,20 +155,55 @@ impl Ollama {
         Ok(models)
     }
 
-    /// Starts a streamed chat reply. Dropping the returned stream closes the
-    /// connection, which makes Ollama stop generating.
+    /// Starts a streamed chat reply at the default reply length. See
+    /// [`Ollama::chat_with`].
     pub async fn chat(&self, model: &str, history: &[ChatTurn]) -> Result<ReplyStream, AiError> {
+        self.chat_with(model, ReplyLength::default(), history).await
+    }
+
+    /// Starts a streamed chat reply with the reply length's instruction (as
+    /// a system message) and token limit. Dropping the returned stream
+    /// closes the connection, which makes Ollama stop generating.
+    pub async fn chat_with(
+        &self,
+        model: &str,
+        length: ReplyLength,
+        history: &[ChatTurn],
+    ) -> Result<ReplyStream, AiError> {
+        #[derive(Serialize)]
+        struct Message<'a> {
+            role: &'a str,
+            content: &'a str,
+        }
+        #[derive(Serialize)]
+        struct Options {
+            num_predict: u64,
+        }
         #[derive(Serialize)]
         struct Request<'a> {
             model: &'a str,
-            messages: &'a [ChatTurn],
+            messages: Vec<Message<'a>>,
             stream: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            options: Option<Options>,
         }
+        let system = length.instruction().map(|content| Message { role: "system", content });
+        let messages = system
+            .into_iter()
+            .chain(history.iter().map(|t| Message {
+                role: match t.role {
+                    Role::User => "user",
+                    Role::Assistant => "assistant",
+                },
+                content: &t.content,
+            }))
+            .collect();
+        let options = length.local_max_tokens().map(|num_predict| Options { num_predict });
         let request = self
             .egress
             .post(&self.endpoint("api/chat"))?
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(serde_json::to_vec(&Request { model, messages: history, stream: true }).expect("serializable"));
+            .body(serde_json::to_vec(&Request { model, messages, stream: true, options }).expect("serializable"));
 
         let response = self.send(request, self.response_timeout).await?;
         if !response.status().is_success() {

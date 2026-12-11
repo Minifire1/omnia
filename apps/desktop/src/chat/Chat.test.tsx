@@ -104,7 +104,7 @@ describe("chat", () => {
 
     expect(await transcript().findByText("Counting: one, two")).toBeInTheDocument();
     expect(screen.getByRole("combobox")).toBeDisabled();
-    await user.click(screen.getByRole("button", { name: "Stop" }));
+    await user.click(screen.getByRole("button", { name: "Stop generating" }));
 
     expect(await transcript().findByText("stopped")).toBeInTheDocument();
     expect(transcript().getByText("Counting: one, two")).toBeInTheDocument();
@@ -123,12 +123,12 @@ describe("chat", () => {
 
     // The reply is still being written, and the box is already empty.
     expect(await transcript().findByText("Counting: one")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stop generating" })).toBeInTheDocument();
     expect(transcript().getByText("Count to ten")).toBeInTheDocument();
     expect(box).toHaveValue("");
     expect(box).toHaveFocus();
 
-    await user.click(screen.getByRole("button", { name: "Stop" }));
+    await user.click(screen.getByRole("button", { name: "Stop generating" }));
     expect(await transcript().findByText("stopped")).toBeInTheDocument();
     expect(box).toHaveValue("");
   });

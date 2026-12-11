@@ -9,6 +9,7 @@
 pub mod anthropic;
 pub mod credentials;
 mod error;
+mod length;
 mod ollama;
 #[cfg(feature = "test-support")]
 pub mod testing;
@@ -16,4 +17,5 @@ pub mod testing;
 pub use anthropic::{Anthropic, CloudModel, CloudStream, PreparedRequest};
 pub use credentials::{CredentialError, MemoryStore, SecretStore, SystemStore};
 pub use error::AiError;
+pub use length::{ReplyLength, is_cut_off};
 pub use ollama::{ChatChunk, ChatTurn, ModelInfo, Ollama, ReplyStats, ReplyStream, Role, TokenUsage};

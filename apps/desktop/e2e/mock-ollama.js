@@ -67,7 +67,7 @@ export async function startMockOllama({ models = ["qwen3:8b", "llama3.2:3b"] } =
     line({
       message: { role: "assistant", content: "" },
       done: true,
-      done_reason: "stop",
+      done_reason: script.doneReason ?? "stop",
       eval_count: 30,
       eval_duration: 1_000_000_000,
     });
@@ -78,7 +78,10 @@ export async function startMockOllama({ models = ["qwen3:8b", "llama3.2:3b"] } =
   const { port } = server.address();
   return {
     url: `http://127.0.0.1:${port}`,
-    /** Behaviour of the next chat request: { content, thinking, delayMs } or { missing: true }. */
+    /**
+     * Behaviour of the next chat request: { content, thinking, delayMs, doneReason } or { missing: true }.
+     * doneReason "length" ends the reply at its token limit.
+     */
     script: (s) => scripts.push(s),
     chatRequests,
     abandonedReplies: () => abandonedReplies,

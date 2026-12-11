@@ -35,6 +35,12 @@ export function CloudConsentView({ consent, excluded, onToggle, edited }: Props)
         <dd>about {count(consent.estimatedInputTokens)} tokens (OMNIA's own estimate, on the high side)</dd>
         <dt>Reply</dt>
         <dd>up to {count(consent.maxOutputTokens)} tokens</dd>
+        {consent.instruction && (
+          <>
+            <dt>Instruction</dt>
+            <dd>{consent.instruction}</dd>
+          </>
+        )}
         <dt>Cost</dt>
         <dd>
           {usd(consent.costLowNanoUsd)} to {usd(consent.costHighNanoUsd)}

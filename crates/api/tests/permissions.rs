@@ -98,7 +98,7 @@ async fn answers_can_only_use_what_the_request_offered() {
 async fn every_decision_is_recorded_without_message_text() {
     let tmp = tempfile::tempdir().unwrap();
     let (api, _mock, id) = api_with_conversation(&tmp).await;
-    api.retry_reply(&id, None, None, &[], |_| {}).await.unwrap_err(); // nothing to retry: refused before sending
+    api.retry_reply(&id, None, None, &[], |_| {}).await.unwrap(); // "Regenerate" the finished reply
 
     let rows = audit(&api);
     assert_eq!(
@@ -107,7 +107,7 @@ async fn every_decision_is_recorded_without_message_text() {
             ("settings.write".into(), "allow".into(), "ordinary".into()), // Ollama address
             ("provider.send".into(), "allow".into(), "ordinary".into()),
             ("settings.write".into(), "allow".into(), "ordinary".into()), // model remembered
-            ("provider.send".into(), "allow".into(), "ordinary".into()),  // the retry attempt
+            ("provider.send".into(), "allow".into(), "ordinary".into()),  // the regenerated reply
         ]
     );
     // Sending again with the same model does not record a settings change.

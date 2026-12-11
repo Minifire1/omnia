@@ -3,7 +3,8 @@ import type { Conversation } from "./Conversation";
 import type { Message } from "./Message";
 
 /**
- * Progress of a reply, sent over the channel given to `send_message` and
- * `retry_reply`. The command's return value is the final message.
+ * Progress of a reply, sent over the channel given to `send_message`,
+ * `retry_reply`, `edit_message` and `continue_reply`. The command's return
+ * value is the final message.
  */
 export type ChatEvent = { "kind": "started", conversation: Conversation, user: Message | null, reply: Message, } | { "kind": "thinking", text: string, } | { "kind": "content", text: string, };

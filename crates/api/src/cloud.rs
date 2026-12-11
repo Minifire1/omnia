@@ -101,12 +101,16 @@ pub struct CloudConsent {
     /// The conversation as it would be sent, each message marked whether it
     /// is included. The user can leave messages out (Edit).
     pub messages: Vec<ConsentMessage>,
+    /// The reply-length instruction the request carries as its system
+    /// prompt, if any.
+    pub instruction: Option<String>,
     /// The request body exactly as it will be sent.
     pub body: String,
     /// BLAKE3 of `body`, hex.
     pub payload_hash: String,
     #[ts(type = "number")]
     pub estimated_input_tokens: u64,
+    /// The longest reply the request allows, from the reply length setting.
     #[ts(type = "number")]
     pub max_output_tokens: u64,
     /// The cost range: a one-token reply to the longest reply allowed.
@@ -370,7 +374,7 @@ impl Api {
         let model = anthropic::model(&plan.request.model).ok_or_else(|| {
             ApiError::new(ErrorCode::InvalidInput, NoRoute::UnknownModel(route.model.clone()).to_string())
         })?;
-        let (low, high) = model.estimate(plan.request.estimated_input_tokens);
+        let (low, high) = model.estimate(plan.request.estimated_input_tokens, plan.request.max_output_tokens);
         let budget = self.budget()?;
         if !budget.allows(high) {
             return Err(over_cap(budget, high));
@@ -421,10 +425,11 @@ impl Api {
                                 included: t.included,
                             })
                             .collect(),
+                        instruction: plan.request.system.clone(),
                         body: plan.request.body.clone(),
                         payload_hash: plan.request.hash.clone(),
                         estimated_input_tokens: plan.request.estimated_input_tokens,
-                        max_output_tokens: anthropic::MAX_OUTPUT_TOKENS,
+                        max_output_tokens: plan.request.max_output_tokens,
                         cost_low_nano_usd: low,
                         cost_high_nano_usd: high,
                         budget: budget.into(),

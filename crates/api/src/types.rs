@@ -40,6 +40,41 @@ impl ThemePreference {
     }
 }
 
+/// How long replies should be (v1.1.1). Each length is an instruction to
+/// the model and a limit on how much it may write.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum ReplyLength {
+    /// A few sentences, unless the question needs more.
+    Short,
+    /// No instruction: the model decides.
+    #[default]
+    Normal,
+    /// Full answers with explanations and examples.
+    Long,
+}
+
+impl From<omnia_ai::ReplyLength> for ReplyLength {
+    fn from(l: omnia_ai::ReplyLength) -> Self {
+        match l {
+            omnia_ai::ReplyLength::Short => Self::Short,
+            omnia_ai::ReplyLength::Normal => Self::Normal,
+            omnia_ai::ReplyLength::Long => Self::Long,
+        }
+    }
+}
+
+impl From<ReplyLength> for omnia_ai::ReplyLength {
+    fn from(l: ReplyLength) -> Self {
+        match l {
+            ReplyLength::Short => Self::Short,
+            ReplyLength::Normal => Self::Normal,
+            ReplyLength::Long => Self::Long,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -51,6 +86,7 @@ pub struct Preferences {
     pub default_model: Option<String>,
     /// False until the welcome screen has been closed once (M5).
     pub welcome_done: bool,
+    pub reply_length: ReplyLength,
 }
 
 /// Whether Ollama answers at the configured address, and what it has installed.
@@ -155,6 +191,8 @@ pub struct Message {
     pub eval_count: Option<u64>,
     #[ts(type = "number | null")]
     pub eval_duration_ms: Option<u64>,
+    /// The reply stopped at its length limit, so it can be continued.
+    pub cut_off: bool,
     pub created_at: String,
 }
 
@@ -172,7 +210,8 @@ pub struct MessageAttachment {
     pub chars: u32,
 }
 
-/// Tokens and cost of one cloud reply.
+/// Tokens and cost of one cloud reply (all its requests, when it was
+/// continued).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -190,26 +229,34 @@ pub struct MessageUsage {
 }
 
 impl Message {
-    pub(crate) fn with_usage(mut self, usage: Option<&omnia_store::UsageRow>) -> Self {
-        self.usage = usage.map(|u| MessageUsage {
-            input_tokens: u.input_tokens + u.cache_read_tokens + u.cache_write_tokens,
-            output_tokens: u.output_tokens,
-            cost_nano_usd: u.cost_nano_usd,
-            estimated: u.estimated,
+    /// Adds what the message's cloud requests used, from the conversation's
+    /// usage rows. A continued reply has one row per request.
+    pub(crate) fn with_usage(mut self, rows: &[omnia_store::UsageRow]) -> Self {
+        self.usage = rows.iter().filter(|u| u.message_id.as_deref() == Some(self.id.as_str())).fold(None, |sum, u| {
+            let sum =
+                sum.unwrap_or(MessageUsage { input_tokens: 0, output_tokens: 0, cost_nano_usd: 0, estimated: false });
+            Some(MessageUsage {
+                input_tokens: sum.input_tokens + u.input_tokens + u.cache_read_tokens + u.cache_write_tokens,
+                output_tokens: sum.output_tokens + u.output_tokens,
+                cost_nano_usd: sum.cost_nano_usd + u.cost_nano_usd,
+                estimated: sum.estimated || u.estimated,
+            })
         });
         self
     }
 }
 
-/// Progress of a reply, sent over the channel given to `send_message` and
-/// `retry_reply`. The command's return value is the final message.
+/// Progress of a reply, sent over the channel given to `send_message`,
+/// `retry_reply`, `edit_message` and `continue_reply`. The command's return
+/// value is the final message.
 // One `Started` per reply; boxing it would only add an allocation.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 #[ts(export)]
 pub enum ChatEvent {
-    /// The user's message is saved and the reply has begun.
+    /// The user's message is saved and the reply has begun. When a reply is
+    /// continued, `reply` is that reply with the text it already has.
     Started {
         conversation: Conversation,
         user: Option<Message>,
@@ -273,6 +320,7 @@ impl From<omnia_store::MessageRow> for Message {
             error_message: row.error_message,
             eval_count: row.eval_count,
             eval_duration_ms: row.eval_duration_ms,
+            cut_off: row.cut_off,
             created_at: row.created_at,
         }
     }

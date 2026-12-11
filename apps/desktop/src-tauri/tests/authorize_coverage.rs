@@ -33,6 +33,8 @@ const EFFECTS: &[(&str, Effect)] = &[
     ("messages", Exempt("reads the database")),
     ("send_message", Audited("provider.send")),
     ("retry_reply", Audited("provider.send")),
+    ("edit_message", Audited("provider.send")),
+    ("continue_reply", Audited("provider.send")),
     ("stop_reply", Exempt("stops a reply that was already authorized; sends nothing")),
     ("rename_conversation", Exempt("changes a title in the database only")),
     ("set_conversation_model", Audited("settings.write")),
@@ -77,6 +79,7 @@ const EFFECTS: &[(&str, Effect)] = &[
     ("restore_note", Audited("note.write")),
     ("empty_trash", Audited("note.delete")),
     ("finish_welcome", Audited("settings.write")),
+    ("set_reply_length", Audited("settings.write")),
     ("save_reply_as_note", Audited("note.write")),
     ("export_all_data", Audited("data.export")),
     (
@@ -136,6 +139,18 @@ async fn every_sensitive_command_records_a_decision() {
                 drop(api.send_message(Some(&id), "ollama", "qwen3:8b", "hi", &[], &[], |_| {}).await.unwrap())
             }
             "retry_reply" => drop(api.retry_reply(&id, None, None, &[], |_| {}).await),
+            "edit_message" => {
+                let messages = api.messages(&id).unwrap();
+                let mine = messages.iter().rev().find(|m| m.role == omnia_api::MessageRole::User).unwrap();
+                drop(api.edit_message(&id, &mine.id, "edited", &[], |_| {}).await.unwrap());
+            }
+            "continue_reply" => {
+                mock.script(omnia_ai::testing::ChatScript::CutOff(vec!["Half".into()]));
+                drop(api.send_message(Some(&id), "ollama", "qwen3:8b", "long one", &[], &[], |_| {}).await.unwrap());
+                let reply = api.continue_reply(&id, &[], |_| {}).await.unwrap();
+                assert_eq!(reply.content, "Half".to_owned() + "Hello from the mock.");
+            }
+            "set_reply_length" => drop(api.set_reply_length(omnia_api::ReplyLength::Short).unwrap()),
             "set_conversation_model" => drop(api.set_conversation_model(&id, "ollama", "gemma3:4b").unwrap()),
             "save_anthropic_key" => drop(api.save_anthropic_key(omnia_ai::testing::MockAnthropic::KEY).await.unwrap()),
             "check_anthropic_key" => assert!(api.check_anthropic_key().await.unwrap().ok),

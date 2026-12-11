@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef } from "react";
+import { memo, useEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import type { Message, Note } from "../api/client";
 import { MessageBody } from "./MessageBody";
@@ -21,6 +21,20 @@ interface Props {
   /** Replies already saved as notes, by message id. */
   savedNotes: ReadonlyMap<string, Note>;
   onSaveAsNote: (message: Message) => void;
+  /** Writes the finished last reply again. */
+  onRegenerate: () => void;
+  /** Continues the last reply after it was cut off at its length limit. */
+  onContinue: () => void;
+  /**
+   * Replaces one of the user's messages and sends it again. Resolves false
+   * when nothing was sent (refused or denied), so the edit stays open.
+   * Stable across renders, like `onSaveAsNote`.
+   */
+  onEdit: (message: Message, text: string) => Promise<boolean>;
+  /** No reply is being written, so messages can be edited and replies redone. */
+  idle: boolean;
+  /** Why sending is not possible right now, or null when it is. */
+  blockedReason: string | null;
 }
 
 /** Failures the user fixes in Settings: the key, its access, or the cap. */
@@ -39,6 +53,11 @@ export function Transcript({
   onOpenNote,
   savedNotes,
   onSaveAsNote,
+  onRegenerate,
+  onContinue,
+  onEdit,
+  idle,
+  blockedReason,
 }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -60,18 +79,29 @@ export function Transcript({
       }}
     >
       <ol className="turns" aria-label="Messages">
-        {messages.map((m) => (
-          <Turn
-            key={m.id}
-            message={m}
-            onRetry={canRetry && m === last ? onRetry : undefined}
-            escalation={m === last ? escalation : null}
-            onOpenSettings={onOpenSettings}
-            onOpenNote={onOpenNote}
-            savedNote={savedNotes.get(m.id) ?? null}
-            onSaveAsNote={onSaveAsNote}
-          />
-        ))}
+        {messages.map((m, i) => {
+          const isLast = m === last;
+          const finished = m.status === "complete" || m.status === "stopped";
+          return (
+            <Turn
+              key={m.id}
+              message={m}
+              onRetry={canRetry && isLast ? onRetry : undefined}
+              escalation={isLast ? escalation : null}
+              onOpenSettings={onOpenSettings}
+              onOpenNote={onOpenNote}
+              savedNote={savedNotes.get(m.id) ?? null}
+              onSaveAsNote={onSaveAsNote}
+              onRegenerate={idle && isLast && m.role === "assistant" && finished ? onRegenerate : undefined}
+              onContinue={
+                idle && isLast && m.status === "complete" && m.cutOff && m.content.trim() ? onContinue : undefined
+              }
+              onEdit={idle && m.role === "user" ? onEdit : undefined}
+              later={messages.length - i - 1}
+              blockedReason={blockedReason}
+            />
+          );
+        })}
       </ol>
     </div>
   );
@@ -85,6 +115,12 @@ interface TurnProps {
   onOpenNote: (noteId: string) => void;
   savedNote: Note | null;
   onSaveAsNote: (message: Message) => void;
+  onRegenerate?: (() => void) | undefined;
+  onContinue?: (() => void) | undefined;
+  onEdit?: ((message: Message, text: string) => Promise<boolean>) | undefined;
+  /** How many messages come after this one. */
+  later: number;
+  blockedReason: string | null;
 }
 
 const Turn = memo(function Turn({
@@ -95,10 +131,18 @@ const Turn = memo(function Turn({
   onOpenNote,
   savedNote,
   onSaveAsNote,
+  onRegenerate,
+  onContinue,
+  onEdit,
+  later,
+  blockedReason,
 }: TurnProps) {
+  const [editing, setEditing] = useState(false);
   const isUser = message.role === "user";
   const streaming = message.status === "streaming";
-  const saveable = !isUser && (message.status === "complete" || message.status === "stopped") && message.content.trim();
+  const finished = message.status === "complete" || message.status === "stopped";
+  const saveable = !isUser && finished && message.content.trim();
+  const copyable = isUser || (finished && message.content.trim());
   return (
     <li
       className={`turn turn-${message.role}`}
@@ -128,7 +172,17 @@ const Turn = memo(function Turn({
             ))}
           </ul>
         )}
-        {isUser ? (
+        {isUser && editing && onEdit ? (
+          <EditForm
+            message={message}
+            later={later}
+            blockedReason={blockedReason}
+            onSend={onEdit}
+            onClose={() => {
+              setEditing(false);
+            }}
+          />
+        ) : isUser ? (
           <p className="turn-user-text">{message.content}</p>
         ) : message.content ? (
           <MessageBody text={message.content} />
@@ -139,22 +193,34 @@ const Turn = memo(function Turn({
           <Outcome message={message} onRetry={onRetry} escalation={escalation} onOpenSettings={onOpenSettings} />
         )}
         {!isUser && message.routeReason && !streaming && <p className="turn-route mono">{message.routeReason}</p>}
-        {saveable &&
-          (savedNote ? (
-            <p className="turn-saved mono" role="status">
-              Saved as the note “{savedNote.title}”{" "}
+        {onContinue && (
+          <div className="turn-cut">
+            <p className="mono">Cut off at the reply length limit.</p>
+            <button type="button" className="button" onClick={onContinue}>
+              Continue
+            </button>
+          </div>
+        )}
+        {copyable && !editing && (
+          <div className="turn-actions turn-actions-quiet" role="group" aria-label={isUser ? "Your message" : "Reply"}>
+            <CopyButton text={message.content} />
+            {onEdit && (
               <button
                 type="button"
-                className="link-button"
+                className="button button-quiet"
                 onClick={() => {
-                  onOpenNote(savedNote.id);
+                  setEditing(true);
                 }}
               >
-                Open note
+                Edit
               </button>
-            </p>
-          ) : (
-            <div className="turn-actions turn-actions-quiet">
+            )}
+            {onRegenerate && (
+              <button type="button" className="button button-quiet" onClick={onRegenerate}>
+                Regenerate
+              </button>
+            )}
+            {saveable && !savedNote && (
               <button
                 type="button"
                 className="button button-quiet"
@@ -164,12 +230,138 @@ const Turn = memo(function Turn({
               >
                 Save as note
               </button>
-            </div>
-          ))}
+            )}
+          </div>
+        )}
+        {saveable && savedNote && (
+          <p className="turn-saved mono" role="status">
+            Saved as the note “{savedNote.title}”{" "}
+            <button
+              type="button"
+              className="link-button"
+              onClick={() => {
+                onOpenNote(savedNote.id);
+              }}
+            >
+              Open note
+            </button>
+          </p>
+        )}
       </div>
     </li>
   );
 });
+
+/** How long "Copied" stays on the button. */
+const COPIED_MS = 1500;
+
+/** Copies the message as written (Markdown for replies) to the clipboard. */
+function CopyButton({ text }: { text: string }) {
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  useEffect(() => {
+    if (state === "idle") return;
+    const timer = setTimeout(() => {
+      setState("idle");
+    }, COPIED_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [state]);
+  return (
+    <button
+      type="button"
+      className="button button-quiet"
+      onClick={() => {
+        navigator.clipboard.writeText(text).then(
+          () => {
+            setState("copied");
+          },
+          () => {
+            setState("failed");
+          },
+        );
+      }}
+    >
+      <span aria-live="polite">{state === "copied" ? "Copied" : state === "failed" ? "Copy failed" : "Copy"}</span>
+    </button>
+  );
+}
+
+/** One of the user's messages, being rewritten in place before it is sent again. */
+function EditForm({
+  message,
+  later,
+  blockedReason,
+  onSend,
+  onClose,
+}: {
+  message: Message;
+  later: number;
+  blockedReason: string | null;
+  onSend: (message: Message, text: string) => Promise<boolean>;
+  onClose: () => void;
+}) {
+  const [text, setText] = useState(message.content);
+  const [sending, setSending] = useState(false);
+  const canSend = !sending && blockedReason === null && text.trim().length > 0;
+
+  async function submit() {
+    if (!canSend) return;
+    setSending(true);
+    // On success this turn is replaced by the new message, so the form goes away.
+    const sent = await onSend(message, text);
+    setSending(false);
+    if (sent) onClose();
+  }
+
+  function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      void submit();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      onClose();
+    }
+  }
+
+  // The reply to this message is replaced too; anything beyond it is removed.
+  const removed = later > 1 ? later - 1 : 0;
+  return (
+    <form
+      className="turn-edit"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit();
+      }}
+    >
+      <textarea
+        className="composer-input"
+        aria-label="Edit message"
+        value={text}
+        // Focus goes straight into the text, as it does in the composer.
+        autoFocus
+        onChange={(e) => {
+          setText(e.target.value);
+        }}
+        onKeyDown={onKeyDown}
+      />
+      <p className="turn-edit-hint mono">
+        {blockedReason ??
+          (removed > 0
+            ? `Sending writes a new reply and removes the ${String(removed)} later ${removed === 1 ? "message" : "messages"}.`
+            : "Sending writes a new reply in place of the current one.")}
+      </p>
+      <div className="turn-actions">
+        <button type="submit" className="button button-primary" disabled={!canSend}>
+          Send
+        </button>
+        <button type="button" className="button button-quiet" onClick={onClose}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
 
 function Reasoning({ text, live }: { text: string; live: boolean }) {
   return (

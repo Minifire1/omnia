@@ -150,7 +150,7 @@ describe("M1 local chat", () => {
       await messages(page).getByText(/w3 /).waitFor();
       // The box empties on send, not when the reply ends.
       assert.equal(await page.getByRole("textbox", { name: "Message" }).inputValue(), "");
-      await page.getByRole("button", { name: "Stop" }).click();
+      await page.getByRole("button", { name: "Stop generating" }).click();
       await messages(page).getByText("stopped", { exact: true }).waitFor();
       await page.getByRole("button", { name: "Send" }).waitFor();
       const kept = await messages(page).getByRole("listitem").last().textContent();
@@ -210,7 +210,7 @@ describe("M1 local chat", () => {
     try {
       const { page } = app;
       await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
-      await page.getByText("schema 6", { exact: true }).waitFor();
+      await page.getByText("schema 7", { exact: true }).waitFor();
       await setOllamaAddress(page, ollama.url);
       await openChat(page);
       await page.getByText("ollama 0.0.0-mock · 2 models").waitFor();

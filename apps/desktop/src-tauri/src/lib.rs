@@ -47,6 +47,8 @@ pub fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
         commands::messages,
         commands::send_message,
         commands::retry_reply,
+        commands::edit_message,
+        commands::continue_reply,
         commands::stop_reply,
         commands::rename_conversation,
         commands::set_conversation_model,
@@ -90,6 +92,7 @@ pub fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
         commands::export_all_data,
         commands::diagnostics,
         commands::save_diagnostics,
+        commands::set_reply_length,
     ])
 }
 

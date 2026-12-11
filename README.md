@@ -4,7 +4,7 @@
 
 OMNIA brings an AI assistant, a personal knowledge base and everyday working tools into one desktop app. It runs on your PC, works offline with local models, and never sends your data to a cloud provider without asking you first and showing exactly what will be sent.
 
-> **Status: V1 (v1.0.0).** All six V1 milestones are done.
+> **Status: V1 (v1.1.1).** All six V1 milestones are done; v1.1.x adds chat essentials.
 > You can chat with the models installed in your local [Ollama](https://ollama.com), fully offline,
 > with conversations saved on your PC. With your own Anthropic API key you can also use Claude:
 > before every cloud message OMNIA shows exactly what would be sent and what it may cost, sends
@@ -76,8 +76,9 @@ Every milestone must end in a working, installable build.
 | **M4 Notes & search** | Notes in SQLite with conflict-safe saving, history, the Tiptap editor, full-text search and `.md` export. |
 | **M5 Integration & release** | Attach notes to chats under the consent rules, export, first-run flow, accessibility pass, V1 release. |
 
-All six are done and shipped as v1.0.0. New features now arrive as minor releases (v1.1.0,
-v1.2.0, …); the first planned is a visual, Obsidian-style map of notes and how they link.
+All six are done and shipped as v1.0.0. New features now arrive in v1.x releases: the middle
+number is a theme, the last a small step inside it. v1.1.1 adds copy, regenerate, edit and resend,
+a reply length setting and continuing a cut-off reply.
 
 ## Technology
 
@@ -147,7 +148,9 @@ Builds are published on the [Releases page](https://github.com/Minifire1/omnia/r
 shows a short welcome page that checks Ollama for you. It finds
 [Ollama](https://ollama.com) on your PC, lists the models you have installed, and lets you chat
 with any of them: replies stream in, you can stop them, and conversations are saved so you can
-search, rename and delete them later. Reasoning from thinking models such as `qwen3` is kept
+search, rename and delete them later. Any message can be copied, your own can be edited and sent
+again, the last reply can be regenerated, a reply that hit the length limit can be continued, and
+Settings sets how long replies should be. Reasoning from thinking models such as `qwen3` is kept
 apart in a collapsed section. Every failure (Ollama not running, a model not installed, a reply
 cut off) is explained in the conversation with what to do next.
 
