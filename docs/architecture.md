@@ -97,7 +97,8 @@ since M3 `cloud_usage`, one row per cloud request with tokens and cost in billio
 Ids are UUIDv7 text so records keep a stable identity when sync arrives. Deleting a conversation
 deletes its messages (foreign key cascade) but not its `cloud_usage` rows, so deleting a
 conversation never hides what was spent. Since M4: `folders`, `notes` and `note_versions` (see
-Notes below).
+Notes below). Since v1.1.1 (schema 7) `messages.cut_off` marks a reply that stopped at its token
+limit, and `settings` holds `chat.reply_length` (`short`, `normal` or `long`).
 
 The Anthropic API key is not in the data folder: it is in Windows Credential Manager under
 `OMNIA` / `anthropic` (decided for V1).
@@ -433,3 +434,53 @@ start. Schema 6, API 6.
   the app runs and leaves out free pages and the WAL.
 - **Diagnostics hide the profile path** but keep the rest of the paths, which are needed to tell
   where the data folder is.
+
+## Chat essentials (v1.1.1)
+
+Four actions on messages, all in `omnia-chat` and all through the same send path as a new
+message: the same busy check (one reply at a time per conversation), the same `provider.send`
+authorization, and for Claude the same consent screen, request digest and monthly cap.
+
+| Command          | What it does                                                                 |
+| ---------------- | ---------------------------------------------------------------------------- |
+| `retry_reply`    | Writes the last reply again. Retry after a failed or interrupted reply, Regenerate after a complete or stopped one. The old reply is deleted. |
+| `edit_message`   | Deletes one of the user's messages and every message after it, saves the new text with the same attached-note snapshots, and writes a reply. |
+| `continue_reply` | For a reply with `cut_off`: sends the history plus a fixed request to go on (`CONTINUE_PROMPT`, never saved) and appends what comes back to the same reply. |
+| `set_reply_length` | Saves `chat.reply_length` (`settings.write`). |
+
+Edit and continue use the conversation's own model. Copy is UI only (the clipboard). The
+`ChatEvent::Started` of a continued reply carries the reply with its earlier text, so the UI grows
+it in place.
+
+**Reply length** (`omnia_ai::ReplyLength`) is an instruction plus a token limit, applied to every
+request: a system message for Ollama with `options.num_predict`, and `system` plus `max_tokens`
+for Anthropic. Normal sends no instruction and no Ollama limit, so requests are byte for byte what
+they were in 1.0.
+
+| Length | Instruction | Ollama `num_predict` | Anthropic `max_tokens` |
+| ------ | ----------- | -------------------- | ---------------------- |
+| Short  | a few sentences | 4,096 | 8,000 |
+| Normal | none | Ollama's default | 16,000 |
+| Long   | full, detailed answers | Ollama's default | 32,000 |
+
+A reply is `cut_off` when the provider ends it for room: Ollama `done_reason: length`, Anthropic
+`stop_reason: max_tokens` or `model_context_window_exceeded`. The worst-case cost on the consent
+screen and the cap reservation use the request's own `max_tokens`, and the consent screen shows the
+instruction. A continued Claude reply has one `cloud_usage` row per request; the reply shows their
+sum.
+
+## Choices made in v1.1.1
+
+- **Continue by asking, not by prefilling.** Anthropic does not accept a prefilled assistant turn
+  together with thinking, and Ollama's handling depends on the model's template. A short user
+  request after the partial reply works with every model; the cost is that a model may restart a
+  sentence at the seam.
+- **Regenerate and edit replace, they do not branch.** The old reply (and, for an edit, the later
+  turns) is deleted, which keeps the history sent to the model a single line. Money spent on a
+  replaced Claude reply stays in `cloud_usage` and in the monthly cap, but no longer shows in the
+  conversation's own total.
+- **Edit removes later turns without asking.** The edit box says how many messages will go before
+  anything is sent; Esc cancels. It is not a `conversation.delete`-style approval because nothing
+  outside the conversation is touched.
+- **The limit counts reasoning.** Both providers count thinking against the token limit, so a
+  thinking model on Short can be cut off before it answers; Continue or a longer setting fixes it.

@@ -954,8 +954,15 @@ button {
   margin-top: var(--space-1);
 }
 
+.turn-actions-quiet {
+  gap: var(--space-4);
+}
+
+/* Message actions read as one quiet line of words, aligned with the text above. */
 .turn-actions-quiet .button-quiet {
   padding-left: 0;
+  padding-right: 0;
+  font-size: var(--text-small);
 }
 
 .turn-saved {

@@ -162,6 +162,18 @@ rendered screens with a tool.
   underlines) are redrawn with system colours (`Highlight`, `CanvasText`), so the current section,
   the selected row and pressed toggles stay visible.
 
+## Message actions (v1.1.1)
+
+- Under each turn, one quiet line of words in `--text-small`, aligned with the text: **Copy**,
+  then **Edit** on your messages, **Regenerate** on the last reply, **Save as note** on replies.
+  No icons; "Copy" turns into "Copied" for 1.5 s (announced politely).
+- A reply cut off at its limit gets a mono fact with the 2px accent marker on its left and one
+  ordinary **Continue** button: the one place the accent appears in a turn, because it needs a
+  decision.
+- Editing happens in place, in the composer's own field, with the consequence written under it
+  ("removes the 2 later messages") before Send.
+- **Stop generating** replaces Send while a reply is written.
+
 ## Keyboard
 
 - `Ctrl+1` Chat, `Ctrl+2` Notes, `Ctrl+3` Settings. Jumping by shortcut moves focus to the section
@@ -170,7 +182,8 @@ rendered screens with a tool.
 - Notes: `Ctrl+N` new note (in the open note's folder), `Ctrl+S` save now (it also saves on its
   own after 1 second), `Enter` in the title moves to the text.
 - Chat: `Ctrl+N` new conversation, `Enter` send, `Shift+Enter` new line, `Esc` in the message box
-  stops the reply, `Esc` while renaming cancels.
+  stops the reply, `Esc` while renaming cancels. Editing a message: `Enter` sends it again, `Esc`
+  cancels.
 - Tab order follows reading order: sidebar sections top to bottom, then the page.
 - `Ctrl +`, `Ctrl −` and `Ctrl 0` zoom the whole window.
 
