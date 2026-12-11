@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { App } from "../App";
 import { fakeCore, message, readyStatus, UNREACHABLE } from "../test/fakeCore";
@@ -44,6 +44,29 @@ describe("chat", () => {
       model: "qwen3:8b",
       text: "What is 2+2?",
     });
+  });
+
+  it("times the wait for the first word and explains a long one", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const core = fakeCore();
+      core.script({ kind: "hold", content: [] });
+      const user = await openApp();
+      await waitFor(() => {
+        expect(screen.getByRole("combobox")).toHaveValue("qwen3:8b");
+      });
+      await user.type(screen.getByRole("textbox", { name: "Message" }), "Hello?{Enter}");
+
+      const waiting = await transcript().findByRole("status");
+      expect(waiting).toHaveTextContent("Waiting for the model… 0:00");
+      expect(waiting).not.toHaveTextContent(/loading into memory/);
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(waiting).toHaveTextContent("0:12");
+      expect(waiting).toHaveTextContent(/probably still loading into memory/);
+      await user.click(screen.getByRole("button", { name: "Stop generating" }));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("follows up in the same conversation with the chosen model", async () => {

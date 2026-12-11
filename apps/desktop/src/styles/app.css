@@ -680,6 +680,19 @@ button {
   color: var(--ink-muted);
 }
 
+.turn-waiting p {
+  margin: 0;
+}
+
+.turn-waiting-clock {
+  font-variant-numeric: tabular-nums;
+}
+
+.turn-waiting .turn-waiting-hint {
+  margin-top: var(--space-1);
+  max-width: 60ch;
+}
+
 /* Where the reply came from and why: one quiet line, always present. */
 .turn-route {
   margin-top: var(--space-1);

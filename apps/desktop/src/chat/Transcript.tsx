@@ -123,6 +123,41 @@ interface TurnProps {
   blockedReason: string | null;
 }
 
+/** After this long without a word, say what is probably happening. */
+const LOADING_HINT_AFTER_S = 10;
+
+/**
+ * Shown until the first word of a reply arrives. Ollama loads a model into
+ * memory on its first use, which can take a minute, so the wait is timed and
+ * explained instead of looking stuck.
+ */
+function Waiting() {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const started = Date.now();
+    const timer = setInterval(() => {
+      setSeconds(Math.floor((Date.now() - started) / 1000));
+    }, 1000);
+    return () => {
+      clearInterval(timer);
+    };
+  }, []);
+  const clock = `${String(Math.floor(seconds / 60))}:${String(seconds % 60).padStart(2, "0")}`;
+  return (
+    <div className="turn-waiting mono" role="status">
+      <p>
+        Waiting for the model… <span className="turn-waiting-clock">{clock}</span>
+      </p>
+      {seconds >= LOADING_HINT_AFTER_S && (
+        <p className="turn-waiting-hint">
+          The model is probably still loading into memory. The first reply after it starts can take a minute; the next
+          ones come quickly.
+        </p>
+      )}
+    </div>
+  );
+}
+
 const Turn = memo(function Turn({
   message,
   onRetry,
@@ -187,7 +222,7 @@ const Turn = memo(function Turn({
         ) : message.content ? (
           <MessageBody text={message.content} />
         ) : streaming && !message.thinking ? (
-          <p className="turn-waiting mono">Waiting for the model…</p>
+          <Waiting />
         ) : null}
         {!isUser && (
           <Outcome message={message} onRetry={onRetry} escalation={escalation} onOpenSettings={onOpenSettings} />
