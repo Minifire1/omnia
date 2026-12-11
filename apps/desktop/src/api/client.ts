@@ -27,6 +27,7 @@ import type { Message } from "./bindings/Message";
 import type { ModelInfo } from "./bindings/ModelInfo";
 import type { OllamaStatus } from "./bindings/OllamaStatus";
 import type { Preferences } from "./bindings/Preferences";
+import type { ReplyLength } from "./bindings/ReplyLength";
 import type { ThemePreference } from "./bindings/ThemePreference";
 import type { UsageEntry } from "./bindings/UsageEntry";
 import type { Folder } from "./bindings/Folder";
@@ -66,6 +67,7 @@ export type {
   ModelInfo,
   OllamaStatus,
   Preferences,
+  ReplyLength,
   ThemePreference,
   UsageEntry,
   Folder,
@@ -136,6 +138,8 @@ export const api = {
   preferences: () => invoke<Preferences>("preferences"),
   setTheme: (theme: ThemePreference) => recorded(invoke<Preferences>("set_theme", { theme })),
   setOllamaUrl: (url: string) => recorded(invoke<Preferences>("set_ollama_url", { url })),
+  /** Applies to every reply written from now on, local and cloud. */
+  setReplyLength: (length: ReplyLength) => recorded(invoke<Preferences>("set_reply_length", { length })),
   ollamaStatus: () => invoke<OllamaStatus>("ollama_status"),
   /** Records that the welcome screen was closed; it is not shown again. */
   finishWelcome: () => recorded(invoke<Preferences>("finish_welcome")),
@@ -167,7 +171,11 @@ export const api = {
         onEvent: channel(onEvent),
       }),
     ),
-  /** With `choice`, a one-off retry with another model ("Try with Claude"). */
+  /**
+   * Writes the last reply again: Retry after a failure, Regenerate after a
+   * finished or stopped reply. With `choice`, a one-off retry with another
+   * model ("Try with Claude").
+   */
   retryReply: (
     conversationId: string,
     choice: ModelChoice | null,
@@ -183,6 +191,24 @@ export const api = {
         onEvent: channel(onEvent),
       }),
     ),
+  /**
+   * Replaces one of the user's messages with `text` and writes a new reply
+   * with the conversation's model. Every message after it is deleted. A cloud
+   * model rejects with `approval_required` and the consent screen first.
+   */
+  editMessage: (
+    conversationId: string,
+    messageId: string,
+    text: string,
+    exclude: string[],
+    onEvent: (event: ChatEvent) => void,
+  ) =>
+    recorded(
+      invoke<Message>("edit_message", { conversationId, messageId, text, exclude, onEvent: channel(onEvent) }),
+    ),
+  /** Continues a reply cut off at its length limit; the new text is added to it. */
+  continueReply: (conversationId: string, exclude: string[], onEvent: (event: ChatEvent) => void) =>
+    recorded(invoke<Message>("continue_reply", { conversationId, exclude, onEvent: channel(onEvent) })),
   stopReply: (conversationId: string) => invoke<boolean>("stop_reply", { conversationId }),
   renameConversation: (conversationId: string, title: string) =>
     invoke<Conversation>("rename_conversation", { conversationId, title }),

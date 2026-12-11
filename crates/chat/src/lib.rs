@@ -498,7 +498,12 @@ impl Chat {
 
     /// The cloud request that continuing the cut-off last reply would make,
     /// without sending anything.
-    pub fn plan_continue(&self, conversation_id: &str, model: &str, exclude: &[String]) -> Result<CloudPlan, ChatError> {
+    pub fn plan_continue(
+        &self,
+        conversation_id: &str,
+        model: &str,
+        exclude: &[String],
+    ) -> Result<CloudPlan, ChatError> {
         self.existing(conversation_id)?;
         self.continuable_reply(conversation_id)?;
         let mut turns = planned_turns(&self.store.messages(conversation_id)?, exclude);

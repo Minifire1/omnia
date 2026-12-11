@@ -179,14 +179,24 @@ export function ChatSection({
     });
   }, []);
 
-  /** Handles the events of one reply. `fromDraft` is true for a new conversation. */
+  /**
+   * Handles the events of one reply. `fromDraft` is true for a new
+   * conversation; `editedId` is the message an edit replaces, which goes
+   * from the view with everything after it.
+   */
   const eventHandler = useCallback(
-    (fromDraft: boolean) => {
+    (fromDraft: boolean, editedId: string | null = null) => {
       let reply: LiveReply | null = null;
       return (event: ChatEvent) => {
         if (event.kind === "started") {
           const { conversation, user, reply: started } = event;
-          reply = { conversationId: conversation.id, replyId: started.id, content: "", thinking: "" };
+          // A continued reply starts with the text it already has.
+          reply = {
+            conversationId: conversation.id,
+            replyId: started.id,
+            content: started.content,
+            thinking: started.thinking ?? "",
+          };
           live.current.set(started.id, reply);
           setBusy(conversation.id, true);
           setConversations((prev) => [conversation, ...prev.filter((c) => c.id !== conversation.id)]);
@@ -199,8 +209,17 @@ export function ChatSection({
               setSelectedId(conversation.id);
             }
             setMessages((prev) => {
-              // A retry replaces the failed reply at the end.
-              const kept = user ? prev : prev.filter((m, i) => !(i === prev.length - 1 && m.role === "assistant"));
+              // Continuing: the reply is already there and grows in place.
+              if (prev.some((m) => m.id === started.id)) return prev.map((m) => (m.id === started.id ? started : m));
+              const cut = editedId === null ? -1 : prev.findIndex((m) => m.id === editedId);
+              // An edit replaces its message and everything after it; a
+              // retry or regenerate replaces the reply at the end.
+              const kept =
+                cut >= 0
+                  ? prev.slice(0, cut)
+                  : user
+                    ? prev
+                    : prev.filter((m, i) => !(i === prev.length - 1 && m.role === "assistant"));
               return [...kept, ...(user ? [user] : []), started];
             });
           }
@@ -266,6 +285,53 @@ export function ChatSection({
       if (toCloud) cloud.refresh();
     }
   }
+
+  /** Continues the last reply, cut off at its length limit. */
+  async function continueReply() {
+    if (!selectedId) return;
+    setError(null);
+    const toCloud = choice?.provider === "anthropic";
+    try {
+      const run = (exclude: string[]) => api.continueReply(selectedId, exclude, eventHandler(false));
+      const final = toCloud ? await withApproval(run) : await run([]);
+      if (final) settle(final);
+    } catch (e) {
+      setError(toUiError(e));
+    } finally {
+      if (toCloud) cloud.refresh();
+    }
+  }
+
+  /** Sends one of the user's messages again with new text. Resolves false if nothing was sent. */
+  async function editMessage(message: Message, text: string): Promise<boolean> {
+    if (!selectedId) return false;
+    setError(null);
+    const toCloud = choice?.provider === "anthropic";
+    try {
+      const run = (exclude: string[]) =>
+        api.editMessage(selectedId, message.id, text, exclude, eventHandler(false, message.id));
+      const final = toCloud ? await withApproval(run) : await run([]);
+      if (final === null) return false; // denied: nothing changed
+      settle(final);
+      return true;
+    } catch (e) {
+      setError(toUiError(e));
+      return false;
+    } finally {
+      if (toCloud) cloud.refresh();
+      reloadList(query);
+    }
+  }
+
+  // The transcript's turns are memoized, so they get stable callbacks that
+  // call the latest version of each action.
+  const actions = useRef({ editMessage, retry, continueReply });
+  useLayoutEffect(() => {
+    actions.current = { editMessage, retry, continueReply };
+  });
+  const onEdit = useCallback((message: Message, text: string) => actions.current.editMessage(message, text), []);
+  const onRegenerate = useCallback(() => void actions.current.retry(null), []);
+  const onContinue = useCallback(() => void actions.current.continueReply(), []);
 
   // Stable, so streaming text does not re-render every turn.
   const saveAsNote = useCallback((message: Message) => {
@@ -436,6 +502,11 @@ export function ChatSection({
             onOpenNote={onOpenNote}
             savedNotes={savedNotes}
             onSaveAsNote={saveAsNote}
+            onRegenerate={onRegenerate}
+            onContinue={onContinue}
+            onEdit={onEdit}
+            idle={!busy}
+            blockedReason={blockedReason}
           />
         ) : (
           <div className="transcript transcript-empty">

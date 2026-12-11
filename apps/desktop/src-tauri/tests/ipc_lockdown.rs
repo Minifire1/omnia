@@ -53,11 +53,14 @@ fn the_main_window_can_use_the_command_api() {
     let main = window(&app, "main");
 
     let info = invoke(&main, APP_ORIGIN, "app_info", json!({})).expect("app_info is allowed");
-    assert_eq!(info["schemaVersion"], 6);
+    assert_eq!(info["schemaVersion"], 7);
     assert_eq!(info["auditChain"]["intact"], true);
 
     let prefs = invoke(&main, APP_ORIGIN, "set_theme", json!({ "theme": "dark" })).expect("set_theme is allowed");
     assert_eq!(prefs["theme"], "dark");
+    let prefs = invoke(&main, APP_ORIGIN, "set_reply_length", json!({ "length": "short" }))
+        .expect("set_reply_length is allowed");
+    assert_eq!(prefs["replyLength"], "short");
 
     let list = invoke(&main, APP_ORIGIN, "conversations", json!({ "query": "" })).expect("conversations is allowed");
     assert_eq!(list, json!([]));

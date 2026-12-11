@@ -383,8 +383,9 @@ mod tests {
         tx.commit().unwrap();
 
         assert_eq!(migrate(&mut conn).unwrap(), LATEST_SCHEMA_VERSION - 6);
-        let (content, cut_off): (String, i64) =
-            conn.query_row("SELECT content, cut_off FROM messages WHERE id = 'm1'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        let (content, cut_off): (String, i64) = conn
+            .query_row("SELECT content, cut_off FROM messages WHERE id = 'm1'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
         assert_eq!((content.as_str(), cut_off), ("Hi", 0));
     }
 

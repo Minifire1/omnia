@@ -2062,3 +2062,33 @@ button {
     border-left-color: CanvasText;
   }
 }
+
+/* ---- Message actions (v1.1.1) ---- */
+
+/* A reply that stopped at the length limit: the fact in mono, then the way on. */
+.turn-cut {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding-left: var(--space-3);
+  border-left: var(--border-marker) solid var(--accent);
+  font-size: var(--text-meta);
+  color: var(--ink-muted);
+}
+
+/* Editing one of your messages in place: the composer's field, at the turn's width. */
+.turn-edit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.turn-edit .composer-input {
+  max-width: none;
+}
+
+.turn-edit-hint {
+  font-size: var(--text-meta);
+  color: var(--ink-muted);
+}

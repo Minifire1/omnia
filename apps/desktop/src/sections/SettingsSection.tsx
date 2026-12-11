@@ -6,6 +6,7 @@ import {
   type AppInfo,
   type AuditChain,
   type Preferences,
+  type ReplyLength,
   type ThemePreference,
   type UiError,
 } from "../api/client";
@@ -23,6 +24,24 @@ const THEMES: { value: ThemePreference; label: string }[] = [
   { value: "system", label: "System" },
   { value: "light", label: "Light" },
   { value: "dark", label: "Dark" },
+];
+
+const LENGTHS: { value: ReplyLength; label: string; hint: string }[] = [
+  {
+    value: "short",
+    label: "Short",
+    hint: "Models are asked to answer in a few sentences. A reply stops at about 4,000 tokens on this PC and 8,000 with Claude, and can be continued.",
+  },
+  {
+    value: "normal",
+    label: "Normal",
+    hint: "Models decide how much to write. A Claude reply stops at 16,000 tokens and can be continued.",
+  },
+  {
+    value: "long",
+    label: "Long",
+    hint: "Models are asked for full, detailed answers. A Claude reply may run to 32,000 tokens, which raises the most it can cost.",
+  },
 ];
 
 interface Props {
@@ -90,6 +109,8 @@ export function SettingsSection({
         )}
       </div>
 
+      <ReplyLengthSettings prefs={prefs} onPreferencesSaved={onPreferencesSaved} />
+
       <OllamaSettings prefs={prefs} onPreferencesSaved={onPreferencesSaved} ollama={ollama} />
 
       <CloudSettings cloud={cloud} />
@@ -125,6 +146,52 @@ export function SettingsSection({
         </p>
       </div>
     </SectionFrame>
+  );
+}
+
+/** How long replies should be, for every model. */
+function ReplyLengthSettings({ prefs, onPreferencesSaved }: Pick<Props, "prefs" | "onPreferencesSaved">) {
+  const [error, setError] = useState<UiError | null>(null);
+  const [pending, setPending] = useState<ReplyLength | null>(null);
+  const shown = pending ?? prefs.replyLength;
+
+  async function choose(next: ReplyLength) {
+    setPending(next);
+    setError(null);
+    try {
+      onPreferencesSaved(await api.setReplyLength(next));
+    } catch (e) {
+      setError(toUiError(e));
+    } finally {
+      setPending(null);
+    }
+  }
+
+  return (
+    <div className="group">
+      <h2 className="group-title">Chat</h2>
+      <fieldset className="segmented" disabled={pending !== null}>
+        <legend>Reply length</legend>
+        {LENGTHS.map((option) => (
+          <label key={option.value} className="segment">
+            <input
+              type="radio"
+              name="reply-length"
+              value={option.value}
+              checked={shown === option.value}
+              onChange={() => void choose(option.value)}
+            />
+            <span>{option.label}</span>
+          </label>
+        ))}
+      </fieldset>
+      <p className="hint">{LENGTHS.find((l) => l.value === shown)?.hint}</p>
+      {error && (
+        <p className="notice-error" role="alert">
+          The reply length could not be saved: {error.message}
+        </p>
+      )}
+    </div>
   );
 }
 

@@ -233,7 +233,8 @@ impl Message {
     /// usage rows. A continued reply has one row per request.
     pub(crate) fn with_usage(mut self, rows: &[omnia_store::UsageRow]) -> Self {
         self.usage = rows.iter().filter(|u| u.message_id.as_deref() == Some(self.id.as_str())).fold(None, |sum, u| {
-            let sum = sum.unwrap_or(MessageUsage { input_tokens: 0, output_tokens: 0, cost_nano_usd: 0, estimated: false });
+            let sum =
+                sum.unwrap_or(MessageUsage { input_tokens: 0, output_tokens: 0, cost_nano_usd: 0, estimated: false });
             Some(MessageUsage {
                 input_tokens: sum.input_tokens + u.input_tokens + u.cache_read_tokens + u.cache_write_tokens,
                 output_tokens: sum.output_tokens + u.output_tokens,

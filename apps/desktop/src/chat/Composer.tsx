@@ -136,7 +136,7 @@ export function Composer({ busy, blockedReason, onSend, onStop, incoming = null 
         </button>
         {busy ? (
           <button type="button" className="button" onClick={onStop}>
-            Stop
+            Stop generating
           </button>
         ) : (
           <button type="submit" className="button button-primary" disabled={!canSend}>

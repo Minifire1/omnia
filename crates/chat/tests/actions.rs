@@ -51,7 +51,8 @@ impl Fixture {
     /// Sends `text` (in a new conversation when `conversation` is None) and
     /// returns the conversation id.
     async fn send(&self, conversation: Option<&str>, text: &str) -> String {
-        let reply = self.chat.send(&self.ollama(), &permit(), conversation, "qwen3:8b", text, &mut |_| {}).await.unwrap();
+        let reply =
+            self.chat.send(&self.ollama(), &permit(), conversation, "qwen3:8b", text, &mut |_| {}).await.unwrap();
         reply.conversation_id
     }
 
@@ -105,7 +106,8 @@ async fn editing_a_message_replaces_it_and_everything_after_it() {
 #[tokio::test]
 async fn an_edited_message_keeps_its_attached_notes() {
     let f = fixture().await;
-    let note = AttachmentRow { note_id: "n1".into(), title: "Plan".into(), revision: 3, body: "Ship on Friday.".into() };
+    let note =
+        AttachmentRow { note_id: "n1".into(), title: "Plan".into(), revision: 3, body: "Ship on Friday.".into() };
     let outgoing = omnia_chat::Outgoing { text: "Summarize", attachments: vec![note.clone()] };
     let reply = f
         .chat
@@ -116,7 +118,15 @@ async fn an_edited_message_keeps_its_attached_notes() {
     let mine = f.chat.messages(&id).unwrap()[0].clone();
 
     f.chat
-        .edit_with(omnia_chat::Backend::Local(&f.ollama()), &permit(), &id, &mine.id, &local(), "Summarize in one line", &mut |_| {})
+        .edit_with(
+            omnia_chat::Backend::Local(&f.ollama()),
+            &permit(),
+            &id,
+            &mine.id,
+            &local(),
+            "Summarize in one line",
+            &mut |_| {},
+        )
         .await
         .unwrap();
     let saved = f.chat.messages(&id).unwrap();
