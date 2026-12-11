@@ -210,6 +210,8 @@ export const api = {
   continueReply: (conversationId: string, exclude: string[], onEvent: (event: ChatEvent) => void) =>
     recorded(invoke<Message>("continue_reply", { conversationId, exclude, onEvent: channel(onEvent) })),
   stopReply: (conversationId: string) => invoke<boolean>("stop_reply", { conversationId }),
+  /** The local model titles a new conversation after its first reply; null keeps the title. */
+  nameConversation: (conversationId: string) => invoke<Conversation | null>("name_conversation", { conversationId }),
   renameConversation: (conversationId: string, title: string) =>
     invoke<Conversation>("rename_conversation", { conversationId, title }),
   setConversationModel: (conversationId: string, choice: ModelChoice) =>

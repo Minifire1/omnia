@@ -110,6 +110,14 @@ pub fn stop_reply(core: State<'_, Core>, conversation_id: String) -> Result<bool
 }
 
 #[tauri::command]
+pub async fn name_conversation(
+    core: State<'_, Core>,
+    conversation_id: String,
+) -> Result<Option<Conversation>, ApiError> {
+    core.api()?.name_conversation(&conversation_id).await
+}
+
+#[tauri::command]
 pub fn rename_conversation(
     core: State<'_, Core>,
     conversation_id: String,

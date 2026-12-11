@@ -180,48 +180,48 @@ impl Ollama {
         length: ReplyLength,
         history: &[ChatTurn],
     ) -> Result<ReplyStream, AiError> {
-        #[derive(Serialize)]
-        struct Message<'a> {
-            role: &'a str,
-            content: &'a str,
-        }
-        #[derive(Serialize)]
-        struct Options {
-            num_ctx: u64,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            num_predict: Option<u64>,
-        }
-        #[derive(Serialize)]
-        struct Request<'a> {
-            model: &'a str,
-            messages: Vec<Message<'a>>,
-            stream: bool,
-            options: Options,
-        }
         let system = length.instruction().map(|content| Message { role: "system", content });
-        let messages = system
-            .into_iter()
-            .chain(history.iter().map(|t| Message {
-                role: match t.role {
-                    Role::User => "user",
-                    Role::Assistant => "assistant",
-                },
-                content: &t.content,
-            }))
-            .collect();
+        let messages = system.into_iter().chain(history.iter().map(Message::from)).collect();
         let options = Options { num_ctx: context_window(length, history), num_predict: length.local_max_tokens() };
+        self.start(&Request { model, messages, stream: true, think: None, options }).await
+    }
+
+    /// A short answer, without thinking, for small jobs such as naming a
+    /// conversation. `num_ctx` should match the conversation's last request
+    /// (see [`context_window`]) so that Ollama keeps the loaded model
+    /// instead of loading it again with another context size.
+    pub async fn quick_reply(
+        &self,
+        model: &str,
+        prompt: &[ChatTurn],
+        num_ctx: u64,
+        max_tokens: u64,
+    ) -> Result<String, AiError> {
+        let messages = prompt.iter().map(Message::from).collect();
+        let options = Options { num_ctx, num_predict: Some(max_tokens) };
+        let mut stream = self.start(&Request { model, messages, stream: true, think: Some(false), options }).await?;
+        let mut text = String::new();
+        while let Some(chunk) = stream.next().await? {
+            if let ChatChunk::Content(c) = chunk {
+                text.push_str(&c);
+            }
+        }
+        Ok(text)
+    }
+
+    async fn start(&self, body: &Request<'_>) -> Result<ReplyStream, AiError> {
         let request = self
             .egress
             .post(&self.endpoint("api/chat"))?
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(serde_json::to_vec(&Request { model, messages, stream: true, options }).expect("serializable"));
+            .body(serde_json::to_vec(body).expect("serializable"));
 
         let response = self.send(request, self.response_timeout).await?;
         if !response.status().is_success() {
             let status = response.status();
             let message = error_message(response).await;
             if status == reqwest::StatusCode::NOT_FOUND && message.contains("not found") {
-                return Err(AiError::ModelNotFound { model: model.to_owned() });
+                return Err(AiError::ModelNotFound { model: body.model.to_owned() });
             }
             return Err(self.status_error(status, message));
         }
@@ -279,11 +279,46 @@ impl Ollama {
     }
 }
 
+/// The body of an `/api/chat` request.
+#[derive(Serialize)]
+struct Request<'a> {
+    model: &'a str,
+    messages: Vec<Message<'a>>,
+    stream: bool,
+    /// `Some(false)` turns a thinking model's reasoning off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    think: Option<bool>,
+    options: Options,
+}
+
+#[derive(Serialize)]
+struct Message<'a> {
+    role: &'a str,
+    content: &'a str,
+}
+
+impl<'a> From<&'a ChatTurn> for Message<'a> {
+    fn from(turn: &'a ChatTurn) -> Self {
+        let role = match turn.role {
+            Role::User => "user",
+            Role::Assistant => "assistant",
+        };
+        Self { role, content: &turn.content }
+    }
+}
+
+#[derive(Serialize)]
+struct Options {
+    num_ctx: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    num_predict: Option<u64>,
+}
+
 /// The context to load the model with: the conversation plus room for the
 /// reply, rounded up to a power of two so that a growing chat rarely makes
 /// Ollama reload the model, between [`MIN_CONTEXT`] and [`MAX_CONTEXT`].
 /// Past the maximum Ollama drops the oldest messages, as it always has.
-fn context_window(length: ReplyLength, history: &[ChatTurn]) -> u64 {
+pub fn context_window(length: ReplyLength, history: &[ChatTurn]) -> u64 {
     // About 4 characters per token in English; 3 leaves a margin for other
     // languages and code.
     let chars: usize =

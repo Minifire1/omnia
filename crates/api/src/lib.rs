@@ -44,7 +44,7 @@ pub use types::{
 };
 
 /// Bumped on any breaking change to a command or a type in this crate.
-pub const API_VERSION: u32 = 7;
+pub const API_VERSION: u32 = 8;
 
 /// Audit rows returned per page.
 pub const AUDIT_PAGE_SIZE: u32 = 200;
@@ -446,6 +446,14 @@ impl Api {
     /// Stops the reply being written in the conversation. Returns false if none was.
     pub fn stop_reply(&self, conversation_id: &str) -> bool {
         self.chat.stop(conversation_id)
+    }
+
+    /// Lets the conversation's local model title it after the first reply.
+    /// `None` when the title stays as it is (see [`omnia_chat::Chat::name`]).
+    pub async fn name_conversation(&self, conversation_id: &str) -> Result<Option<Conversation>, ApiError> {
+        let ollama = self.ollama()?;
+        let permit = self.authorize_send(Some(conversation_id))?;
+        Ok(self.chat.name(&ollama, &permit, conversation_id).await?.map(Into::into))
     }
 
     pub fn rename_conversation(&self, conversation_id: &str, title: &str) -> Result<Conversation, ApiError> {

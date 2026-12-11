@@ -28,6 +28,10 @@ pub use spend::{Budget, OverCap, Reservation, Spending};
 
 /// Longest title kept from the first message, in characters.
 const AUTO_TITLE_CHARS: usize = 60;
+/// A title is a few words; this also stops a model that ignores the ask.
+const TITLE_MAX_TOKENS: u64 = 32;
+/// How much of the first message and reply the title is written from.
+const TITLE_SOURCE_CHARS: usize = 1_500;
 /// Longest title a user can set, in characters.
 pub const MAX_TITLE_CHARS: usize = 200;
 /// Longest message accepted, in characters. Far beyond any local context
@@ -203,6 +207,54 @@ impl Chat {
         }
         tracing::info!(conversation = conversation_id, "conversation renamed");
         self.existing(conversation_id)
+    }
+
+    /// Names a new local conversation after its first exchange: asks the
+    /// conversation's model for a short title and uses it, unless the user
+    /// already renamed the conversation. Returns the renamed conversation,
+    /// or `None` when there is nothing to do. Any failure keeps the title
+    /// taken from the first message, which is logged and never shown: a
+    /// title is not worth an error.
+    pub async fn name(
+        &self,
+        ollama: &Ollama,
+        permit: &Permit,
+        conversation_id: &str,
+    ) -> Result<Option<ConversationRow>, ChatError> {
+        require(permit, Action::ProviderSend, OLLAMA_PROVIDER)?;
+        let conversation = self.existing(conversation_id)?;
+        let Some(model) = conversation.model.as_deref().filter(|_| conversation.provider == OLLAMA_PROVIDER) else {
+            return Ok(None);
+        };
+        let messages = self.store.messages(conversation_id)?;
+        let [question, reply] = messages.as_slice() else { return Ok(None) };
+        if question.role != MessageRole::User
+            || reply.status != MessageStatus::Complete
+            || reply.content.trim().is_empty()
+            || conversation.title != auto_title(&question.content)
+        {
+            return Ok(None);
+        }
+        // The same context as the reply, so Ollama keeps the model loaded.
+        let num_ctx = omnia_ai::context_window(self.reply_length()?, &history(std::slice::from_ref(question)));
+        let prompt = [ChatTurn { role: Role::User, content: title_prompt(&question.content, &reply.content) }];
+        let title = match ollama.quick_reply(model, &prompt, num_ctx, TITLE_MAX_TOKENS).await {
+            Ok(text) => clean_title(&text),
+            Err(e) => {
+                tracing::info!(conversation = conversation_id, error_code = error_code(&e), "no title from the model");
+                None
+            }
+        };
+        let Some(title) = title else { return Ok(None) };
+        // The user may have renamed it while the model was writing.
+        if self.existing(conversation_id)?.title != conversation.title {
+            return Ok(None);
+        }
+        if !self.store.rename_conversation(conversation_id, &title)? {
+            return Err(ChatError::NotFound);
+        }
+        tracing::info!(conversation = conversation_id, "conversation titled by the model");
+        Ok(Some(self.existing(conversation_id)?))
     }
 
     /// Picks the model for the conversation's next replies.
@@ -979,6 +1031,33 @@ pub fn error_code(error: &AiError) -> &'static str {
     }
 }
 
+/// What the model is asked to write a title from. Long messages are cut:
+/// their start says what the conversation is about.
+fn title_prompt(question: &str, reply: &str) -> String {
+    let start = |text: &str| -> String { text.chars().take(TITLE_SOURCE_CHARS).collect() };
+    format!(
+        "Write a title for this conversation in at most six words, in the language of the message. \
+         Reply with the title only, without quotes or punctuation at the end.\n\n\
+         Message:\n{}\n\nReply:\n{}",
+        start(question),
+        start(reply)
+    )
+}
+
+/// The model's title as a sidebar label: its first line, without the
+/// quotes, markdown or "Title:" models add, shortened like any title.
+fn clean_title(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let line = line.trim_start_matches('#').trim();
+    let line = line.strip_prefix("Title:").or_else(|| line.strip_prefix("title:")).unwrap_or(line);
+    let wrapping: &[char] = &['"', '\'', '`', '*', '_', '“', '”', '«', '»', ' '];
+    let line = line.trim_matches(wrapping).trim_end_matches(['.', ':']).trim_matches(wrapping);
+    if line.is_empty() {
+        return None;
+    }
+    Some(auto_title(line))
+}
+
 /// The first line of the first message, shortened to fit the sidebar.
 fn auto_title(text: &str) -> String {
     let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("New conversation");
@@ -1029,6 +1108,15 @@ mod tests {
         assert!(matches!(check_outgoing(&long), Err(ChatError::AttachmentsTooLong { .. })));
         let fine = Outgoing { text: "hi", attachments: vec![note("x".repeat(1000))] };
         assert!(check_outgoing(&fine).is_ok());
+    }
+
+    #[test]
+    fn model_titles_lose_quotes_markdown_and_labels() {
+        assert_eq!(clean_title("\"Paris trip plan\"\n").as_deref(), Some("Paris trip plan"));
+        assert_eq!(clean_title("\n## **Rust lifetimes explained**.").as_deref(), Some("Rust lifetimes explained"));
+        assert_eq!(clean_title("Title: Weekly budget").as_deref(), Some("Weekly budget"));
+        assert_eq!(clean_title("  \n \"\" ").as_deref(), None);
+        assert!(clean_title(&"word ".repeat(40)).unwrap().chars().count() <= AUTO_TITLE_CHARS);
     }
 
     #[test]

@@ -610,6 +610,35 @@ button {
 
 /* ---- Transcript: a ledger of turns ---- */
 
+/* Ctrl+F: one quiet row under the conversation header. */
+.find-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-6);
+  border-bottom: var(--border-hairline) solid var(--rule);
+}
+
+.find-bar .field {
+  flex: 0 1 280px;
+}
+
+.find-count {
+  min-width: 10ch;
+  font-size: var(--text-meta);
+  color: var(--ink-muted);
+}
+
+::highlight(chat-find) {
+  background-color: var(--accent-wash);
+  color: var(--ink-strong);
+}
+
+::highlight(chat-find-current) {
+  background-color: var(--accent);
+  color: var(--accent-ink);
+}
+
 .transcript {
   flex: 1;
   min-height: 0;

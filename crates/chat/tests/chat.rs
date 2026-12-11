@@ -379,3 +379,53 @@ async fn only_a_finished_reply_with_text_can_be_saved_as_a_note() {
     assert!(matches!(f.chat.reply(&user.id), Err(ChatError::NotAReply)));
     assert!(matches!(f.chat.reply("missing"), Err(ChatError::NotFound)));
 }
+
+#[tokio::test]
+async fn the_model_names_a_new_conversation_after_its_first_reply() {
+    let f = fixture().await;
+    let (_, mut sink) = recorder();
+    let reply = f
+        .chat
+        .send(&f.ollama(), &permit(), None, "qwen3:8b", "how do i plan a trip to paris?", &mut sink)
+        .await
+        .unwrap();
+    let id = reply.conversation_id;
+    f.mock.script(ChatScript::reply(&["\"Planning a ", "Paris trip\"."]));
+
+    let named = f.chat.name(&f.ollama(), &permit(), &id).await.unwrap().expect("renamed");
+    assert_eq!(named.title, "Planning a Paris trip");
+    let asked = &f.mock.chat_requests()[1];
+    assert_eq!(asked["think"], false, "no reasoning for a title");
+    assert_eq!(asked["options"]["num_predict"], 32);
+    assert_eq!(
+        asked["options"]["num_ctx"],
+        f.mock.chat_requests()[0]["options"]["num_ctx"],
+        "the same context as the reply, so Ollama does not load the model again"
+    );
+    assert!(asked["messages"][0]["content"].as_str().unwrap().contains("how do i plan a trip to paris?"));
+
+    // Only once: the title is no longer the one taken from the message.
+    assert!(f.chat.name(&f.ollama(), &permit(), &id).await.unwrap().is_none());
+    assert_eq!(f.mock.chat_requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_title_the_user_chose_or_a_failed_reply_is_left_alone() {
+    let f = fixture().await;
+    let (_, mut sink) = recorder();
+    let reply = f.chat.send(&f.ollama(), &permit(), None, "qwen3:8b", "Hello there", &mut sink).await.unwrap();
+    f.chat.rename(&reply.conversation_id, "My own title").unwrap();
+    assert!(f.chat.name(&f.ollama(), &permit(), &reply.conversation_id).await.unwrap().is_none());
+
+    f.mock.script(ChatScript::ServerError("model crashed".into()));
+    let failed = f.chat.send(&f.ollama(), &permit(), None, "qwen3:8b", "Second chat", &mut sink).await.unwrap();
+    assert_eq!(failed.status, MessageStatus::Failed);
+    assert!(f.chat.name(&f.ollama(), &permit(), &failed.conversation_id).await.unwrap().is_none());
+
+    // A model that cannot answer keeps the first-line title, without an error.
+    let ok = f.chat.send(&f.ollama(), &permit(), None, "qwen3:8b", "Third chat", &mut sink).await.unwrap();
+    f.mock.script(ChatScript::ServerError("busy".into()));
+    assert!(f.chat.name(&f.ollama(), &permit(), &ok.conversation_id).await.unwrap().is_none());
+    assert_eq!(f.chat.conversation(&ok.conversation_id).unwrap().title, "Third chat");
+    assert_eq!(f.mock.chat_requests().len(), 4, "no title was asked for the renamed or failed chats");
+}
