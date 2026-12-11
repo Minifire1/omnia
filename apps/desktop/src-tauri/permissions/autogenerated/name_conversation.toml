@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-name-conversation"
+description = "Enables the name_conversation command without any pre-configured scope."
+commands.allow = ["name_conversation"]
+
+[[permission]]
+identifier = "deny-name-conversation"
+description = "Denies the name_conversation command without any pre-configured scope."
+commands.deny = ["name_conversation"]

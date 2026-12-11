@@ -36,6 +36,7 @@ const EFFECTS: &[(&str, Effect)] = &[
     ("edit_message", Audited("provider.send")),
     ("continue_reply", Audited("provider.send")),
     ("stop_reply", Exempt("stops a reply that was already authorized; sends nothing")),
+    ("name_conversation", Audited("provider.send")),
     ("rename_conversation", Exempt("changes a title in the database only")),
     ("set_conversation_model", Audited("settings.write")),
     ("delete_conversation", Audited("conversation.delete")),
@@ -149,6 +150,10 @@ async fn every_sensitive_command_records_a_decision() {
                 drop(api.send_message(Some(&id), "ollama", "qwen3:8b", "long one", &[], &[], |_| {}).await.unwrap());
                 let reply = api.continue_reply(&id, &[], |_| {}).await.unwrap();
                 assert_eq!(reply.content, "Half".to_owned() + "Hello from the mock.");
+            }
+            "name_conversation" => {
+                let named = api.name_conversation(&spare).await.unwrap().expect("titled");
+                assert_eq!(named.title, "Hello from the mock");
             }
             "set_reply_length" => drop(api.set_reply_length(omnia_api::ReplyLength::Short).unwrap()),
             "set_conversation_model" => drop(api.set_conversation_model(&id, "ollama", "gemma3:4b").unwrap()),

@@ -14,6 +14,7 @@ const COMMANDS: &[&str] = &[
     "edit_message",
     "continue_reply",
     "stop_reply",
+    "name_conversation",
     "rename_conversation",
     "set_conversation_model",
     "delete_conversation",
