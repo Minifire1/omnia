@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import { api, toUiError, type AppInfo, type Preferences, type ThemePreference } from "../api/client";
 import type { OllamaCheck } from "./ollama";
@@ -31,7 +31,9 @@ export function Welcome({ info, prefs, ollama, onPreferencesSaved, onDone }: Pro
   const [closing, setClosing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  // Layout effect: the heading has focus as soon as it is on screen, so a
+  // screen reader announces it first (and tests that find it see the focus).
+  useLayoutEffect(() => {
     heading.current?.focus();
   }, []);
 
