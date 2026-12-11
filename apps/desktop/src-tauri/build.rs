@@ -11,6 +11,8 @@ const COMMANDS: &[&str] = &[
     "messages",
     "send_message",
     "retry_reply",
+    "edit_message",
+    "continue_reply",
     "stop_reply",
     "rename_conversation",
     "set_conversation_model",
@@ -54,6 +56,7 @@ const COMMANDS: &[&str] = &[
     "export_all_data",
     "diagnostics",
     "save_diagnostics",
+    "set_reply_length",
 ];
 
 fn main() {

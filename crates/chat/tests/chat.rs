@@ -189,7 +189,10 @@ async fn failures_are_saved_in_the_transcript_and_can_be_retried() {
     // The retry sent the original question again, and only once.
     let retry_request = &f.mock.chat_requests()[1];
     assert_eq!(retry_request["messages"].as_array().unwrap().len(), 1);
-    assert!(matches!(f.chat.retry(&f.ollama(), &permit(), &id, &mut sink).await, Err(ChatError::NothingToRetry)));
+    // A finished reply can be written again too ("Regenerate").
+    let regenerated = f.chat.retry(&f.ollama(), &permit(), &id, &mut sink).await.unwrap();
+    assert_ne!(regenerated.id, retried.id);
+    assert_eq!(f.chat.messages(&id).unwrap().len(), 2, "replaced, not added");
 }
 
 #[tokio::test]

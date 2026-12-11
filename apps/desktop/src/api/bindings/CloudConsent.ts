@@ -17,13 +17,22 @@ endpoint: string,
  */
 messages: Array<ConsentMessage>, 
 /**
+ * The reply-length instruction the request carries as its system
+ * prompt, if any.
+ */
+instruction: string | null, 
+/**
  * The request body exactly as it will be sent.
  */
 body: string, 
 /**
  * BLAKE3 of `body`, hex.
  */
-payloadHash: string, estimatedInputTokens: number, maxOutputTokens: number, 
+payloadHash: string, estimatedInputTokens: number, 
+/**
+ * The longest reply the request allows, from the reply length setting.
+ */
+maxOutputTokens: number, 
 /**
  * The cost range: a one-token reply to the longest reply allowed.
  */

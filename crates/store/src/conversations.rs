@@ -56,6 +56,9 @@ pub struct MessageRow {
     pub provider: Option<String>,
     /// Why the router sent the reply where it did, in one line.
     pub route_reason: Option<String>,
+    /// The reply stopped because it reached its token limit, so it can be
+    /// continued.
+    pub cut_off: bool,
     /// Copies of the notes attached to a user's message, in order. Filled
     /// by [`Store::messages`], [`Store::message`] and
     /// [`Store::insert_message_with_attachments`]; empty elsewhere.
@@ -81,6 +84,8 @@ pub struct MessageOutcome {
     pub error_message: Option<String>,
     pub eval_count: Option<u64>,
     pub eval_duration_ms: Option<u64>,
+    /// It ended at its token limit rather than finishing.
+    pub cut_off: bool,
 }
 
 impl MessageRole {
@@ -106,7 +111,8 @@ impl MessageStatus {
 
 const CONVERSATION_COLUMNS: &str = "id, title, model, created_at, updated_at, provider";
 const MESSAGE_COLUMNS: &str = "id, conversation_id, role, content, thinking, model, status, error_code, \
-                               error_message, eval_count, eval_duration_ms, created_at, provider, route_reason";
+                               error_message, eval_count, eval_duration_ms, created_at, provider, route_reason, \
+                               cut_off";
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 
 fn conversation_row(row: &Row<'_>) -> rusqlite::Result<ConversationRow> {
@@ -148,6 +154,7 @@ fn message_row(row: &Row<'_>) -> rusqlite::Result<MessageRow> {
         created_at: row.get(11)?,
         provider: row.get(12)?,
         route_reason: row.get(13)?,
+        cut_off: row.get::<_, i64>(14)? != 0,
         attachments: Vec::new(),
     })
 }
@@ -342,7 +349,7 @@ impl Store {
         let conn = self.conn();
         conn.execute(
             "UPDATE messages SET content = ?2, thinking = ?3, status = ?4, error_code = ?5, error_message = ?6,
-                                 eval_count = ?7, eval_duration_ms = ?8
+                                 eval_count = ?7, eval_duration_ms = ?8, cut_off = ?9
              WHERE id = ?1",
             params![
                 id,
@@ -353,6 +360,7 @@ impl Store {
                 outcome.error_message,
                 outcome.eval_count.map(|v| v as i64),
                 outcome.eval_duration_ms.map(|v| v as i64),
+                outcome.cut_off,
             ],
         )?;
         Ok(conn.query_row(&format!("SELECT {MESSAGE_COLUMNS} FROM messages WHERE id = ?1"), [id], message_row)?)
@@ -360,6 +368,41 @@ impl Store {
 
     pub fn delete_message(&self, id: &str) -> Result<bool> {
         Ok(self.conn().execute("DELETE FROM messages WHERE id = ?1", [id])? > 0)
+    }
+
+    /// Deletes a message of the conversation and every message after it
+    /// (their attachments go with them). Returns how many were deleted:
+    /// none if the message is not in this conversation.
+    pub fn delete_messages_from(&self, conversation_id: &str, message_id: &str) -> Result<usize> {
+        Ok(self.conn().execute(
+            "DELETE FROM messages WHERE conversation_id = ?1
+               AND rowid >= (SELECT rowid FROM messages WHERE id = ?2 AND conversation_id = ?1)",
+            [conversation_id, message_id],
+        )?)
+    }
+
+    /// Opens a finished reply to be written further: marks it streaming
+    /// again, keeping its text, and the conversation as just active.
+    pub fn reopen_message(&self, id: &str) -> Result<MessageRow> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE messages SET status = 'streaming', cut_off = 0, error_code = NULL, error_message = NULL
+             WHERE id = ?1",
+            [id],
+        )?;
+        tx.execute(
+            &format!(
+                "UPDATE conversations SET updated_at = {NOW}
+                 WHERE id = (SELECT conversation_id FROM messages WHERE id = ?1)"
+            ),
+            [id],
+        )?;
+        let mut row =
+            tx.query_row(&format!("SELECT {MESSAGE_COLUMNS} FROM messages WHERE id = ?1"), [id], message_row)?;
+        row.attachments = attachments_of(&tx, id)?;
+        tx.commit()?;
+        Ok(row)
     }
 
     /// Replies still marked as streaming when OMNIA starts were cut off by
@@ -442,10 +485,12 @@ mod tests {
                     error_message: None,
                     eval_count: Some(12),
                     eval_duration_ms: Some(300),
+                    cut_off: true,
                 },
             )
             .unwrap();
         assert_eq!(done.content, "Answer");
+        assert!(done.cut_off);
         assert_eq!(done.eval_count, Some(12));
 
         let messages = store.messages("c1").unwrap();
@@ -494,6 +539,48 @@ mod tests {
 
         assert!(store.delete_conversation("c1").unwrap());
         assert_eq!(store.message("m1").unwrap(), None);
+    }
+
+    #[test]
+    fn a_message_and_everything_after_it_can_be_deleted() {
+        let store = store_with_conversation();
+        store.create_conversation("c2", "Other", "ollama", None).unwrap();
+        for (id, role) in [("m1", MessageRole::User), ("m2", MessageRole::Assistant), ("m3", MessageRole::User)] {
+            store.insert_message(id, "c1", role, "text", None, MessageStatus::Complete).unwrap();
+        }
+        store.insert_message("other", "c2", MessageRole::User, "text", None, MessageStatus::Complete).unwrap();
+
+        assert_eq!(store.delete_messages_from("c2", "m2").unwrap(), 0, "not in that conversation");
+        assert_eq!(store.delete_messages_from("c1", "missing").unwrap(), 0);
+        assert_eq!(store.delete_messages_from("c1", "m2").unwrap(), 2);
+        let left: Vec<_> = store.messages("c1").unwrap().into_iter().map(|m| m.id).collect();
+        assert_eq!(left, ["m1"]);
+        assert_eq!(store.messages("c2").unwrap().len(), 1, "other conversations are untouched");
+    }
+
+    #[test]
+    fn a_reopened_reply_keeps_its_text_and_streams_again() {
+        let store = store_with_conversation();
+        store.insert_message("a", "c1", MessageRole::Assistant, "", None, MessageStatus::Streaming).unwrap();
+        store
+            .finish_message(
+                "a",
+                &MessageOutcome {
+                    content: "Half an ans".into(),
+                    thinking: None,
+                    status: MessageStatus::Complete,
+                    error_code: None,
+                    error_message: None,
+                    eval_count: Some(4),
+                    eval_duration_ms: Some(10),
+                    cut_off: true,
+                },
+            )
+            .unwrap();
+        let reopened = store.reopen_message("a").unwrap();
+        assert_eq!(reopened.status, MessageStatus::Streaming);
+        assert_eq!(reopened.content, "Half an ans");
+        assert!(!reopened.cut_off);
     }
 
     #[test]

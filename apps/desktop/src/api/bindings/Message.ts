@@ -39,4 +39,8 @@ attachments: Array<MessageAttachment>, status: MessageStatus,
  * `cloud_rejected`, `cloud_error`, `cloud_stalled`, `cloud_refused` or
  * `payload_mismatch`.
  */
-errorCode: string | null, errorMessage: string | null, evalCount: number | null, evalDurationMs: number | null, createdAt: string, };
+errorCode: string | null, errorMessage: string | null, evalCount: number | null, evalDurationMs: number | null, 
+/**
+ * The reply stopped at its length limit, so it can be continued.
+ */
+cutOff: boolean, createdAt: string, };

@@ -4,7 +4,7 @@
 use omnia_api::{
     ApiError, AppInfo, ApprovalAnswer, AuditChain, AuditExport, AuditFilter, AuditPage, ChatEvent, CloudStatus,
     CloudUsage, Conversation, DataExport, Diagnostics, Folder, Grant, KeyCheck, Message, Note, NoteSummary,
-    NoteVersion, NoteVersionText, NotesExport, OllamaStatus, Preferences, SearchHit, SearchIndexStatus,
+    NoteVersion, NoteVersionText, NotesExport, OllamaStatus, Preferences, ReplyLength, SearchHit, SearchIndexStatus,
     ThemePreference,
 };
 use tauri::State;
@@ -25,6 +25,11 @@ pub fn preferences(core: State<'_, Core>) -> Result<Preferences, ApiError> {
 #[tauri::command]
 pub fn set_theme(core: State<'_, Core>, theme: ThemePreference) -> Result<Preferences, ApiError> {
     core.api()?.set_theme(theme)
+}
+
+#[tauri::command]
+pub fn set_reply_length(core: State<'_, Core>, length: ReplyLength) -> Result<Preferences, ApiError> {
+    core.api()?.set_reply_length(length)
 }
 
 #[tauri::command]
@@ -75,6 +80,28 @@ pub async fn retry_reply(
     on_event: Channel<ChatEvent>,
 ) -> Result<Message, ApiError> {
     core.api()?.retry_reply(&conversation_id, provider.as_deref(), model.as_deref(), &exclude, forward(on_event)).await
+}
+
+#[tauri::command]
+pub async fn edit_message(
+    core: State<'_, Core>,
+    conversation_id: String,
+    message_id: String,
+    text: String,
+    exclude: Vec<String>,
+    on_event: Channel<ChatEvent>,
+) -> Result<Message, ApiError> {
+    core.api()?.edit_message(&conversation_id, &message_id, &text, &exclude, forward(on_event)).await
+}
+
+#[tauri::command]
+pub async fn continue_reply(
+    core: State<'_, Core>,
+    conversation_id: String,
+    exclude: Vec<String>,
+    on_event: Channel<ChatEvent>,
+) -> Result<Message, ApiError> {
+    core.api()?.continue_reply(&conversation_id, &exclude, forward(on_event)).await
 }
 
 #[tauri::command]

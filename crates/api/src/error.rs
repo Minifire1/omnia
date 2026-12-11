@@ -123,6 +123,8 @@ impl From<ChatError> for ApiError {
             | ChatError::NoModel
             | ChatError::InvalidTitle
             | ChatError::NothingToRetry
+            | ChatError::NothingToContinue
+            | ChatError::NotEditable
             | ChatError::ApprovalOutdated
             | ChatError::TooManyAttachments
             | ChatError::AttachmentsTooLong { .. }

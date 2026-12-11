@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use omnia_ai::anthropic::{self, PreparedRequest};
-use omnia_ai::{AiError, Anthropic, ChatChunk, ChatTurn, Ollama, ReplyStats, Role, TokenUsage};
+use omnia_ai::{AiError, Anthropic, ChatChunk, ChatTurn, Ollama, ReplyLength, ReplyStats, Role, TokenUsage};
 use omnia_security::{Action, Permit};
 use omnia_store::{
     AttachmentRow, ConversationRow, MessageOutcome, MessageRole, MessageRow, MessageStatus, Store, StoreError, UsageRow,
@@ -37,6 +37,13 @@ pub const MAX_MESSAGE_CHARS: usize = 200_000;
 pub const MAX_ATTACHMENTS: usize = 10;
 /// Longest a message may be with its attached notes, in characters.
 pub const MAX_SENT_CHARS: usize = 1_000_000;
+/// Settings key of the reply length: `short`, `normal` or `long`. Missing
+/// means normal.
+pub const REPLY_LENGTH_KEY: &str = "chat.reply_length";
+/// What the model is asked after a reply was cut off at its length limit.
+/// It goes with that one request only and is never saved.
+pub const CONTINUE_PROMPT: &str =
+    "Your last reply was cut off. Continue it exactly where it stopped, without repeating anything or starting over.";
 
 /// A message to send: its text and copies of the notes attached to it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -73,8 +80,12 @@ pub enum ChatError {
     InvalidTitle,
     #[error("A reply is still being written in this conversation. Stop it or wait for it to finish.")]
     Busy,
-    #[error("The last reply in this conversation did not fail, so there is nothing to retry.")]
+    #[error("There is no finished reply at the end of this conversation to write again.")]
     NothingToRetry,
+    #[error("Only a reply that was cut off at the length limit can be continued.")]
+    NothingToContinue,
+    #[error("Only your own messages in this conversation can be edited and sent again.")]
+    NotEditable,
     /// The caller's permit does not cover this action. A bug in the caller,
     /// never something the user can cause.
     #[error("This action was not authorized.")]
@@ -102,9 +113,11 @@ fn require(permit: &Permit, action: Action, resource: &str) -> Result<(), ChatEr
 pub enum Update {
     Started {
         conversation: ConversationRow,
-        /// The user's message, or `None` when retrying.
+        /// The user's message, or `None` when writing a reply again or
+        /// continuing one.
         user: Option<MessageRow>,
-        /// The reply being written (status `Streaming`).
+        /// The reply being written (status `Streaming`). When continuing, the
+        /// same reply with the text it already has; new pieces add to it.
         reply: MessageRow,
     },
     Thinking(String),
@@ -305,11 +318,11 @@ impl Chat {
             MessageStatus::Complete,
             &message.attachments,
         )?;
-        self.write_reply(backend, request, &conversation.id, route, Some(user), &running, sink).await
+        self.write_reply(backend, request, &conversation.id, route, Target::New(Some(user)), &running, sink).await
     }
 
-    /// Writes a new reply with the conversation's local model in place of a
-    /// failed or interrupted last reply. See [`Chat::retry_with`].
+    /// Writes the last reply again with the conversation's local model. See
+    /// [`Chat::retry_with`].
     pub async fn retry(
         &self,
         ollama: &Ollama,
@@ -328,9 +341,11 @@ impl Chat {
         self.retry_with(Backend::Local(ollama), permit, conversation_id, &route, sink).await
     }
 
-    /// Writes a new reply in place of a failed or interrupted last reply,
-    /// from where `route` says. The conversation's own model choice is left
-    /// as it is: a cloud retry after a local failure is a one-off.
+    /// Writes a new reply in place of the last one, from where `route` says:
+    /// a retry after a failed or interrupted reply, or "Regenerate" after a
+    /// finished or stopped one. The old reply is deleted (money it cost stays
+    /// counted). The conversation's own model choice is left as it is: a
+    /// cloud retry after a local failure is a one-off.
     pub async fn retry_with(
         &self,
         backend: Backend<'_>,
@@ -349,9 +364,82 @@ impl Chat {
             }
         };
         let running = self.start_running(conversation_id)?;
-        let failed = self.retryable_reply(conversation_id)?;
-        self.store.delete_message(&failed.id)?;
-        self.write_reply(backend, request, conversation_id, route, None, &running, sink).await
+        let replaced = self.replaceable_reply(conversation_id)?;
+        self.store.delete_message(&replaced.id)?;
+        self.write_reply(backend, request, conversation_id, route, Target::New(None), &running, sink).await
+    }
+
+    /// Replaces one of the user's messages with `text` and writes a new
+    /// reply to it ("Edit and resend"). Every message after it is deleted;
+    /// the notes attached to it go again, as they were sent the first time.
+    /// Errors returned here happen before anything is changed.
+    // Each argument is one distinct piece of the request.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn edit_with(
+        &self,
+        backend: Backend<'_>,
+        permit: &Permit,
+        conversation_id: &str,
+        message_id: &str,
+        route: &Route,
+        text: &str,
+        sink: &mut (dyn FnMut(Update) + Send),
+    ) -> Result<MessageRow, ChatError> {
+        require(permit, Action::ProviderSend, &route.provider)?;
+        self.existing(conversation_id)?;
+        let original = self.editable(conversation_id, message_id)?;
+        check_outgoing(&Outgoing { text, attachments: original.attachments.clone() })?;
+        let request = match &backend {
+            Backend::Local(_) => None,
+            Backend::Cloud(call) => {
+                let plan = self.plan_edit(conversation_id, message_id, &route.model, text, call.exclude)?;
+                Some(approved(permit, plan.request)?)
+            }
+        };
+        let running = self.start_running(conversation_id)?;
+        let original = self.editable(conversation_id, message_id)?;
+        let removed = self.store.delete_messages_from(conversation_id, message_id)?;
+        tracing::info!(conversation = conversation_id, removed, "message edited and sent again");
+        let user = self.store.insert_message_with_attachments(
+            &new_id(),
+            conversation_id,
+            MessageRole::User,
+            text,
+            None,
+            MessageStatus::Complete,
+            &original.attachments,
+        )?;
+        self.write_reply(backend, request, conversation_id, route, Target::New(Some(user)), &running, sink).await
+    }
+
+    /// Continues the last reply after it was cut off at its length limit:
+    /// the model is asked to go on, and what it writes is added to the same
+    /// reply.
+    pub async fn continue_with(
+        &self,
+        backend: Backend<'_>,
+        permit: &Permit,
+        conversation_id: &str,
+        route: &Route,
+        sink: &mut (dyn FnMut(Update) + Send),
+    ) -> Result<MessageRow, ChatError> {
+        require(permit, Action::ProviderSend, &route.provider)?;
+        self.existing(conversation_id)?;
+        let request = match &backend {
+            Backend::Local(_) => None,
+            Backend::Cloud(call) => {
+                let plan = self.plan_continue(conversation_id, &route.model, call.exclude)?;
+                Some(approved(permit, plan.request)?)
+            }
+        };
+        let running = self.start_running(conversation_id)?;
+        let reply = self.continuable_reply(conversation_id)?;
+        self.write_reply(backend, request, conversation_id, route, Target::Extend(reply), &running, sink).await
+    }
+
+    /// The reply length in Settings.
+    pub fn reply_length(&self) -> Result<ReplyLength, ChatError> {
+        Ok(self.store.get_setting(REPLY_LENGTH_KEY)?.and_then(|v| ReplyLength::parse(&v)).unwrap_or_default())
     }
 
     /// The cloud request that sending `text` would make, without saving or
@@ -379,7 +467,43 @@ impl Chat {
             attachments: message.attachments.iter().map(|a| a.title.clone()).collect(),
             included: true,
         });
-        Ok(plan(model, turns))
+        Ok(plan(model, self.reply_length()?, turns))
+    }
+
+    /// The cloud request that editing `message_id` to `text` and sending it
+    /// again would make, without changing or sending anything.
+    pub fn plan_edit(
+        &self,
+        conversation_id: &str,
+        message_id: &str,
+        model: &str,
+        text: &str,
+        exclude: &[String],
+    ) -> Result<CloudPlan, ChatError> {
+        self.existing(conversation_id)?;
+        let original = self.editable(conversation_id, message_id)?;
+        check_outgoing(&Outgoing { text, attachments: original.attachments.clone() })?;
+        let before: Vec<MessageRow> =
+            self.store.messages(conversation_id)?.into_iter().take_while(|m| m.id != message_id).collect();
+        let mut turns = planned_turns(&before, exclude);
+        turns.push(PlannedTurn {
+            message_id: None,
+            role: Role::User,
+            text: model_text(text, &original.attachments),
+            attachments: original.attachments.iter().map(|a| a.title.clone()).collect(),
+            included: true,
+        });
+        Ok(plan(model, self.reply_length()?, turns))
+    }
+
+    /// The cloud request that continuing the cut-off last reply would make,
+    /// without sending anything.
+    pub fn plan_continue(&self, conversation_id: &str, model: &str, exclude: &[String]) -> Result<CloudPlan, ChatError> {
+        self.existing(conversation_id)?;
+        self.continuable_reply(conversation_id)?;
+        let mut turns = planned_turns(&self.store.messages(conversation_id)?, exclude);
+        turns.push(continue_turn());
+        Ok(plan(model, self.reply_length()?, turns))
     }
 
     /// A finished reply (complete or stopped, with text), to save as a note.
@@ -393,26 +517,44 @@ impl Chat {
         Ok((conversation, message))
     }
 
-    /// The cloud request that retrying the failed last reply would make,
+    /// The cloud request that writing the last reply again would make,
     /// without saving or sending anything.
     pub fn plan_retry(&self, conversation_id: &str, model: &str, exclude: &[String]) -> Result<CloudPlan, ChatError> {
         self.existing(conversation_id)?;
-        let failed = self.retryable_reply(conversation_id)?;
+        let replaced = self.replaceable_reply(conversation_id)?;
         let messages: Vec<MessageRow> =
-            self.store.messages(conversation_id)?.into_iter().filter(|m| m.id != failed.id).collect();
-        Ok(plan(model, planned_turns(&messages, exclude)))
+            self.store.messages(conversation_id)?.into_iter().filter(|m| m.id != replaced.id).collect();
+        Ok(plan(model, self.reply_length()?, planned_turns(&messages, exclude)))
     }
 
-    /// The last reply, if it failed or was cut off.
-    fn retryable_reply(&self, conversation_id: &str) -> Result<MessageRow, ChatError> {
+    /// The last message, if it is a reply that is not being written.
+    fn replaceable_reply(&self, conversation_id: &str) -> Result<MessageRow, ChatError> {
+        match self.store.messages(conversation_id)?.pop() {
+            Some(m) if m.role == MessageRole::Assistant && m.status != MessageStatus::Streaming => Ok(m),
+            _ => Err(ChatError::NothingToRetry),
+        }
+    }
+
+    /// The last message, if it is a reply cut off at its length limit.
+    fn continuable_reply(&self, conversation_id: &str) -> Result<MessageRow, ChatError> {
         match self.store.messages(conversation_id)?.pop() {
             Some(m)
                 if m.role == MessageRole::Assistant
-                    && matches!(m.status, MessageStatus::Failed | MessageStatus::Interrupted) =>
+                    && m.status == MessageStatus::Complete
+                    && m.cut_off
+                    && !m.content.trim().is_empty() =>
             {
                 Ok(m)
             }
-            _ => Err(ChatError::NothingToRetry),
+            _ => Err(ChatError::NothingToContinue),
+        }
+    }
+
+    /// One of the user's messages in this conversation.
+    fn editable(&self, conversation_id: &str, message_id: &str) -> Result<MessageRow, ChatError> {
+        match self.store.message(message_id)? {
+            Some(m) if m.conversation_id == conversation_id && m.role == MessageRole::User => Ok(m),
+            _ => Err(ChatError::NotEditable),
         }
     }
 
@@ -425,24 +567,34 @@ impl Chat {
         request: Option<PreparedRequest>,
         conversation_id: &str,
         route: &Route,
-        user: Option<MessageRow>,
+        target: Target,
         running: &Running<'_>,
         sink: &mut (dyn FnMut(Update) + Send),
     ) -> Result<MessageRow, ChatError> {
         let model = route.model.as_str();
-        let reply = self.store.insert_message(
-            &new_id(),
-            conversation_id,
-            MessageRole::Assistant,
-            "",
-            Some(model),
-            MessageStatus::Streaming,
-        )?;
+        let length = self.reply_length()?;
+        let (reply, user, earlier) = match target {
+            Target::New(user) => {
+                let reply = self.store.insert_message(
+                    &new_id(),
+                    conversation_id,
+                    MessageRole::Assistant,
+                    "",
+                    Some(model),
+                    MessageStatus::Streaming,
+                )?;
+                (reply, user, None)
+            }
+            Target::Extend(earlier) => (self.store.reopen_message(&earlier.id)?, None, Some(earlier)),
+        };
         let reply = self.store.set_message_route(&reply.id, &route.provider, &route.reason)?;
         sink(Update::Started { conversation: self.existing(conversation_id)?, user, reply: reply.clone() });
 
         let started = std::time::Instant::now();
-        let mut text = Text::default();
+        let mut text = match &earlier {
+            Some(e) => Text::continuing(&e.content, e.thinking.as_deref().unwrap_or_default()),
+            None => Text::default(),
+        };
         let (ending, usage) = match (backend, request) {
             (Backend::Cloud(call), Some(request)) => {
                 let (ending, usage) = stream_cloud(&call, &request, &running.stop, &mut text, sink).await;
@@ -454,13 +606,24 @@ impl Chat {
                 (ending, usage.map(|(u, _)| u))
             }
             (Backend::Local(ollama), _) => {
-                let history = history(&self.store.messages(conversation_id)?);
-                (stream_local(ollama, model, &history, &running.stop, &mut text, sink).await, None)
+                let mut history = history(&self.store.messages(conversation_id)?);
+                if earlier.is_some() {
+                    history.push(ChatTurn { role: Role::User, content: CONTINUE_PROMPT.into() });
+                }
+                (stream_local(ollama, model, length, &history, &running.stop, &mut text, sink).await, None)
             }
             (Backend::Cloud(_), None) => unreachable!("a cloud reply always has its approved request"),
         };
-        let outcome = text.into_outcome(&ending);
+        let mut outcome = text.into_outcome(&ending);
+        if let Some(e) = &earlier {
+            // The figures cover the whole reply, both parts.
+            let add = |a: Option<u64>, b: Option<u64>| a.zip(b).map(|(a, b)| a + b).or(a).or(b);
+            outcome.eval_count = add(e.eval_count, outcome.eval_count);
+            outcome.eval_duration_ms = add(e.eval_duration_ms, outcome.eval_duration_ms);
+        }
         tracing::info!(
+            continued = earlier.is_some(),
+            cut_off = outcome.cut_off,
             conversation = conversation_id,
             provider = route.provider.as_str(),
             model,
@@ -520,6 +683,13 @@ impl Chat {
     }
 }
 
+/// Where a reply's text goes: a new message (after the user's message, if
+/// one was just saved), or an earlier reply that is being continued.
+enum Target {
+    New(Option<MessageRow>),
+    Extend(MessageRow),
+}
+
 /// Marks a conversation as busy until dropped, even if the reply future is
 /// cancelled half-way.
 struct Running<'a> {
@@ -544,9 +714,21 @@ enum Ending {
 struct Text {
     content: String,
     thinking: String,
+    /// Bytes that were already there before this request: a continued
+    /// reply's earlier text.
+    earlier: usize,
 }
 
 impl Text {
+    fn continuing(content: &str, thinking: &str) -> Self {
+        Self { content: content.to_owned(), thinking: thinking.to_owned(), earlier: content.len() + thinking.len() }
+    }
+
+    /// Bytes received for this request.
+    fn received(&self) -> usize {
+        (self.content.len() + self.thinking.len()).saturating_sub(self.earlier)
+    }
+
     fn into_outcome(self, ending: &Ending) -> MessageOutcome {
         let thinking = Some(self.thinking).filter(|t| !t.is_empty());
         let (status, error, stats) = match ending {
@@ -562,6 +744,7 @@ impl Text {
             error_message: error.map(ToString::to_string),
             eval_count: stats.and_then(|s| s.eval_count),
             eval_duration_ms: stats.and_then(|s| s.eval_duration_ms),
+            cut_off: stats.is_some_and(|s| omnia_ai::is_cut_off(s.done_reason.as_deref())),
         }
     }
 }
@@ -569,6 +752,7 @@ impl Text {
 async fn stream_local(
     ollama: &Ollama,
     model: &str,
+    length: ReplyLength,
     history: &[ChatTurn],
     stop: &Notify,
     text: &mut Text,
@@ -577,7 +761,7 @@ async fn stream_local(
     let mut stream = tokio::select! {
         biased;
         () = stop.notified() => return Ending::Stopped,
-        started = ollama.chat(model, history) => match started {
+        started = ollama.chat_with(model, length, history) => match started {
             Ok(stream) => stream,
             Err(e) => return Ending::Failed(e),
         },
@@ -655,7 +839,7 @@ async fn stream_cloud(
         return (ending, Some((reported, false)));
     }
     // Cut off: the output count lags behind. Count what arrived, generously.
-    let received = (text.content.len() + text.thinking.len()) as u64;
+    let received = text.received() as u64;
     let usage = TokenUsage { output: reported.output.max(received.div_ceil(2)), ..reported };
     (ending, Some((usage, true)))
 }
@@ -721,10 +905,21 @@ fn planned_turns(messages: &[MessageRow], exclude: &[String]) -> Vec<PlannedTurn
         .collect()
 }
 
-fn plan(model: &str, turns: Vec<PlannedTurn>) -> CloudPlan {
+/// The request asking the model to go on with a cut-off reply.
+fn continue_turn() -> PlannedTurn {
+    PlannedTurn {
+        message_id: None,
+        role: Role::User,
+        text: CONTINUE_PROMPT.into(),
+        attachments: Vec::new(),
+        included: true,
+    }
+}
+
+fn plan(model: &str, length: ReplyLength, turns: Vec<PlannedTurn>) -> CloudPlan {
     let sent: Vec<ChatTurn> =
         turns.iter().filter(|t| t.included).map(|t| ChatTurn { role: t.role, content: t.text.clone() }).collect();
-    CloudPlan { request: anthropic::prepare(model, &sent), turns }
+    CloudPlan { request: anthropic::prepare_with(model, length, &sent), turns }
 }
 
 fn role(role: MessageRole) -> Role {
