@@ -18,6 +18,7 @@
     "allow-edit-message",
     "allow-continue-reply",
     "allow-stop-reply",
+    "allow-name-conversation",
     "allow-rename-conversation",
     "allow-set-conversation-model",
     "allow-delete-conversation",

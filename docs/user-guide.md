@@ -23,6 +23,7 @@ Installing a newer version over an older one keeps your data.
 | `Ctrl+1`, `Ctrl+2`, `Ctrl+3` | Chat, Notes, Settings |
 | `Ctrl+K` | Search notes from anywhere |
 | `Ctrl+N` | New conversation (in Chat) or new note (in Notes) |
+| `Ctrl+F` | Find text in the open conversation; `Enter` / `Shift+Enter` next / previous, `Esc` closes |
 | `Ctrl+S` | Save the note now (it also saves on its own) |
 | `Enter`, `Shift+Enter` | Send the message, new line |
 | `Esc` in the message box | Stop the reply (same as **Stop generating**) |
@@ -34,6 +35,19 @@ Installing a newer version over an older one keeps your data.
 Pick a model from the list above the message box and type. Replies stream in; **Stop generating**
 (or `Esc`) stops one and keeps what was written so far. Conversations are kept on the left; they
 can be searched, renamed (**Rename** above the conversation) and deleted (deleting asks).
+
+A new conversation is first named after your message. When the first reply from a local model is
+done, that model writes a short title for it, which replaces the name unless you already renamed
+the conversation. Conversations with Claude keep the name from your message: a title is never
+worth a cloud request.
+
+`Ctrl+F` finds text in the open conversation, in your messages and the replies. Matches are
+marked, the bar says "2 of 5", and `Enter` / `Shift+Enter` move between them.
+
+The first reply after a model starts can take a while: Ollama loads the model into memory
+first. While nothing has arrived yet, the reply shows **Waiting for the model** with a timer, and
+says so after 10 seconds. The next replies come quickly, as long as the model stays loaded
+(Ollama unloads it after 5 idle minutes by default).
 
 Under each message:
 
@@ -113,4 +127,8 @@ Common fixes:
 
 - *Ollama is not running:* start Ollama, then **Check again** in Settings → Local models.
 - *A model is missing:* `ollama pull <name>` in a terminal.
+- *Replies take minutes to start:* OMNIA asks Ollama for a context that fits the conversation
+  (8,000 to 32,000 tokens), so Ollama's own **Context length** setting does not slow it down. If
+  every first reply is still slow, the model may be too large for your graphics card: try a
+  smaller one, or check `ollama ps` while it answers (the PROCESSOR column should say 100% GPU).
 - *Search misses a note:* Settings → Notes → **Rebuild search index**.

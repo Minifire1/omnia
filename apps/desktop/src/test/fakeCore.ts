@@ -33,8 +33,8 @@ import type {
 } from "../api/client";
 
 export const INFO: AppInfo = {
-  apiVersion: 7,
-  appVersion: "1.1.1",
+  apiVersion: 8,
+  appVersion: "1.1.2",
   schemaVersion: 7,
   dataDir: "C:\\Users\\test\\AppData\\Local\\OMNIA",
   logsDir: "C:\\Users\\test\\AppData\\Local\\OMNIA\\logs",
@@ -169,6 +169,9 @@ export function fakeCore(options: Options = {}) {
     messages.set(conversation.id, list);
   }
   const scripts: ReplyScript[] = [];
+  /** Titles `name_conversation` hands out, and each conversation's first title. */
+  const titles: string[] = [];
+  const firstTitles = new Map<string, string>();
   const calls: { cmd: string; args: Record<string, unknown> }[] = [];
   const held = new Map<string, () => void>();
 
@@ -601,6 +604,7 @@ export function fakeCore(options: Options = {}) {
             updatedAt: now(),
           };
           conversations.set(conversation.id, conversation);
+          firstTitles.set(conversation.id, conversation.title);
           messages.set(conversation.id, []);
         } else {
           conversation = existing;
@@ -700,6 +704,14 @@ export function fakeCore(options: Options = {}) {
         const release = held.get(String(args.conversationId));
         release?.();
         return release !== undefined;
+      }
+      case "name_conversation": {
+        // Like the core: only a conversation still titled after its first message.
+        const conversation = conversations.get(String(args.conversationId)) ?? fail("not_found", "Gone.");
+        const title = titles.shift();
+        if (!title || conversation.title !== firstTitles.get(conversation.id)) return null;
+        conversation.title = title;
+        return { ...conversation };
       }
       case "rename_conversation": {
         const conversation = conversations.get(String(args.conversationId)) ?? fail("not_found", "Gone.");
@@ -980,6 +992,8 @@ export function fakeCore(options: Options = {}) {
   return {
     calls,
     script: (s: ReplyScript) => scripts.push(s),
+    /** The title the model gives the next conversation it names. */
+    nameNext: (title: string) => titles.push(title),
     setStatus: (s: OllamaStatus) => {
       status = s;
     },

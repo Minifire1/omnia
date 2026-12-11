@@ -16,6 +16,16 @@ const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const QUICK_TIMEOUT: Duration = Duration::from_secs(10);
 /// Error bodies are short JSON; never buffer an unbounded one.
 const MAX_ERROR_BODY: usize = 16 * 1024;
+/// The context OMNIA asks Ollama for, in tokens. Without it Ollama uses its
+/// own setting, which its app lets people raise to 128k: every model is then
+/// loaded with memory for 128k tokens, which on a 12 GB card pushes layers
+/// off the GPU and makes the first token take minutes.
+const MIN_CONTEXT: u64 = 8_192;
+const MAX_CONTEXT: u64 = 32_768;
+/// Room kept for the reply when its length has no token limit.
+const REPLY_ROOM: u64 = 8_192;
+/// The chat template's own tokens around the messages.
+const TEMPLATE_ROOM: u64 = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -170,47 +180,48 @@ impl Ollama {
         length: ReplyLength,
         history: &[ChatTurn],
     ) -> Result<ReplyStream, AiError> {
-        #[derive(Serialize)]
-        struct Message<'a> {
-            role: &'a str,
-            content: &'a str,
-        }
-        #[derive(Serialize)]
-        struct Options {
-            num_predict: u64,
-        }
-        #[derive(Serialize)]
-        struct Request<'a> {
-            model: &'a str,
-            messages: Vec<Message<'a>>,
-            stream: bool,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            options: Option<Options>,
-        }
         let system = length.instruction().map(|content| Message { role: "system", content });
-        let messages = system
-            .into_iter()
-            .chain(history.iter().map(|t| Message {
-                role: match t.role {
-                    Role::User => "user",
-                    Role::Assistant => "assistant",
-                },
-                content: &t.content,
-            }))
-            .collect();
-        let options = length.local_max_tokens().map(|num_predict| Options { num_predict });
+        let messages = system.into_iter().chain(history.iter().map(Message::from)).collect();
+        let options = Options { num_ctx: context_window(length, history), num_predict: length.local_max_tokens() };
+        self.start(&Request { model, messages, stream: true, think: None, options }).await
+    }
+
+    /// A short answer, without thinking, for small jobs such as naming a
+    /// conversation. `num_ctx` should match the conversation's last request
+    /// (see [`context_window`]) so that Ollama keeps the loaded model
+    /// instead of loading it again with another context size.
+    pub async fn quick_reply(
+        &self,
+        model: &str,
+        prompt: &[ChatTurn],
+        num_ctx: u64,
+        max_tokens: u64,
+    ) -> Result<String, AiError> {
+        let messages = prompt.iter().map(Message::from).collect();
+        let options = Options { num_ctx, num_predict: Some(max_tokens) };
+        let mut stream = self.start(&Request { model, messages, stream: true, think: Some(false), options }).await?;
+        let mut text = String::new();
+        while let Some(chunk) = stream.next().await? {
+            if let ChatChunk::Content(c) = chunk {
+                text.push_str(&c);
+            }
+        }
+        Ok(text)
+    }
+
+    async fn start(&self, body: &Request<'_>) -> Result<ReplyStream, AiError> {
         let request = self
             .egress
             .post(&self.endpoint("api/chat"))?
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(serde_json::to_vec(&Request { model, messages, stream: true, options }).expect("serializable"));
+            .body(serde_json::to_vec(body).expect("serializable"));
 
         let response = self.send(request, self.response_timeout).await?;
         if !response.status().is_success() {
             let status = response.status();
             let message = error_message(response).await;
             if status == reqwest::StatusCode::NOT_FOUND && message.contains("not found") {
-                return Err(AiError::ModelNotFound { model: model.to_owned() });
+                return Err(AiError::ModelNotFound { model: body.model.to_owned() });
             }
             return Err(self.status_error(status, message));
         }
@@ -266,6 +277,55 @@ impl Ollama {
         }
         AiError::Ollama { message }
     }
+}
+
+/// The body of an `/api/chat` request.
+#[derive(Serialize)]
+struct Request<'a> {
+    model: &'a str,
+    messages: Vec<Message<'a>>,
+    stream: bool,
+    /// `Some(false)` turns a thinking model's reasoning off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    think: Option<bool>,
+    options: Options,
+}
+
+#[derive(Serialize)]
+struct Message<'a> {
+    role: &'a str,
+    content: &'a str,
+}
+
+impl<'a> From<&'a ChatTurn> for Message<'a> {
+    fn from(turn: &'a ChatTurn) -> Self {
+        let role = match turn.role {
+            Role::User => "user",
+            Role::Assistant => "assistant",
+        };
+        Self { role, content: &turn.content }
+    }
+}
+
+#[derive(Serialize)]
+struct Options {
+    num_ctx: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    num_predict: Option<u64>,
+}
+
+/// The context to load the model with: the conversation plus room for the
+/// reply, rounded up to a power of two so that a growing chat rarely makes
+/// Ollama reload the model, between [`MIN_CONTEXT`] and [`MAX_CONTEXT`].
+/// Past the maximum Ollama drops the oldest messages, as it always has.
+pub fn context_window(length: ReplyLength, history: &[ChatTurn]) -> u64 {
+    // About 4 characters per token in English; 3 leaves a margin for other
+    // languages and code.
+    let chars: usize =
+        length.instruction().map_or(0, str::len) + history.iter().map(|t| t.content.len()).sum::<usize>();
+    let prompt = chars as u64 / 3 + TEMPLATE_ROOM;
+    let reply = length.local_max_tokens().unwrap_or(REPLY_ROOM);
+    (prompt + reply).next_power_of_two().clamp(MIN_CONTEXT, MAX_CONTEXT)
 }
 
 /// Reads Ollama's `{"error": "..."}` body, or the start of whatever came back.
@@ -391,5 +451,23 @@ impl ReplyStream {
             }));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn turns(chars: usize) -> Vec<ChatTurn> {
+        vec![ChatTurn { role: Role::User, content: "x".repeat(chars) }]
+    }
+
+    #[test]
+    fn the_context_grows_with_the_chat_in_a_few_steps() {
+        assert_eq!(context_window(ReplyLength::Short, &turns(10)), 8_192, "short replies need less room");
+        assert_eq!(context_window(ReplyLength::Normal, &turns(10)), 16_384);
+        assert_eq!(context_window(ReplyLength::Normal, &turns(20_000)), 16_384);
+        assert_eq!(context_window(ReplyLength::Normal, &turns(30_000)), 32_768);
+        assert_eq!(context_window(ReplyLength::Long, &turns(10_000_000)), 32_768);
     }
 }

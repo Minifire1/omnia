@@ -149,3 +149,22 @@ async fn dropping_the_stream_hangs_up_on_ollama() {
     }
     panic!("the server never saw the client hang up");
 }
+
+/// v1.1.2: Ollama's own context setting (up to 128k tokens in its app) used
+/// to decide how much memory every model was loaded with. On a 12 GB card
+/// that pushed layers off the GPU and the first token took minutes, so
+/// OMNIA now always says how much context a reply needs.
+#[tokio::test]
+async fn every_request_sets_a_context_sized_to_the_conversation() {
+    let mock = MockOllama::start().await;
+    let ollama = client(&mock);
+    collect(&ollama, "gemma4:latest").await.unwrap();
+    let short_chat = &mock.chat_requests()[0];
+    assert_eq!(short_chat["options"]["num_ctx"], 16_384, "a new chat gets room for a full reply");
+    assert!(short_chat["options"].get("num_predict").is_none(), "normal length still leaves the reply limit alone");
+
+    let long = vec![ChatTurn { role: Role::User, content: "word ".repeat(40_000) }];
+    let mut stream = ollama.chat("gemma4:latest", &long).await.unwrap();
+    while stream.next().await.unwrap().is_some() {}
+    assert_eq!(mock.chat_requests()[1]["options"]["num_ctx"], 32_768, "never more than 32k, whatever the chat");
+}

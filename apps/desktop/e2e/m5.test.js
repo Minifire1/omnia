@@ -212,7 +212,7 @@ describe("M5 integration", () => {
       const reportZip = await savedPath(page, "Report");
       const report = unzip(reportZip);
       const text = readFileSync(join(report, "report.txt"), "utf8");
-      assert.match(text, /Version: +1\.1\.1 /);
+      assert.match(text, /Version: +1\.1\.2 /);
       assert.ok(!text.includes(planted) && !text.includes("Export me"), "the report holds note content");
     } finally {
       await app.close();

@@ -17,6 +17,7 @@ import type { OllamaCheck } from "../shell/ollama";
 import { Composer, type NoteRef } from "./Composer";
 import { ConversationHeader } from "./ConversationHeader";
 import { ConversationList } from "./ConversationList";
+import { FindBar } from "./FindBar";
 import { OllamaNotice } from "./OllamaNotice";
 import { Transcript } from "./Transcript";
 
@@ -244,6 +245,19 @@ export function ChatSection({
     [setBusy],
   );
 
+  /**
+   * The model titles a new conversation after its first reply. Quietly:
+   * when it cannot, the title from the first message stays.
+   */
+  function nameConversation(conversationId: string) {
+    api
+      .nameConversation(conversationId)
+      .then((named) => {
+        if (named) setConversations((prev) => prev.map((c) => (c.id === named.id ? named : c)));
+      })
+      .catch(() => undefined);
+  }
+
   async function send(text: string, notes: NoteRef[]): Promise<boolean> {
     if (!choice) return false;
     setError(null);
@@ -259,6 +273,9 @@ export function ChatSection({
       const final = await pending;
       if (final === null) return false; // denied: nothing was sent or saved
       settle(final);
+      if (conversationId === null && choice.provider === "ollama" && final.status === "complete") {
+        nameConversation(final.conversationId);
+      }
       return true;
     } catch (e) {
       setError(toUiError(e));
@@ -355,15 +372,32 @@ export function ChatSection({
 
   // ---- Conversation actions ----------------------------------------------
 
+  /**
+   * Ctrl+F: the conversation the find bar was opened in (it closes when
+   * another one opens), and a count that makes each press open it afresh.
+   */
+  const [finding, setFinding] = useState<{ conversationId: string; press: number } | null>(null);
+  const main = useRef<HTMLElement>(null);
+  const closeFind = useCallback(() => {
+    setFinding(null);
+  }, []);
+
   const startNew = useCallback(() => {
     openConversation(null);
   }, [openConversation]);
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if (event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey && event.key.toLowerCase() === "n") {
+      if (!event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
+      const key = event.key.toLowerCase();
+      if (key === "n") {
         event.preventDefault();
         startNew();
+      } else if (key === "f") {
+        // Ours, not the web view's own find: it would also search the sidebar.
+        event.preventDefault();
+        const conversationId = selectedRef.current;
+        if (conversationId) setFinding((f) => ({ conversationId, press: (f?.press ?? 0) + 1 }));
       }
     }
     window.addEventListener("keydown", onKey);
@@ -455,7 +489,7 @@ export function ChatSection({
         onNew={startNew}
         busyIds={busyIds}
       />
-      <section className="chat-main" aria-labelledby="section-heading">
+      <section className="chat-main" aria-labelledby="section-heading" ref={main}>
         <ConversationHeader
           key={selectedId ?? "new"}
           conversation={selected}
@@ -469,6 +503,9 @@ export function ChatSection({
           onDelete={() => void remove()}
           headingRef={heading}
         />
+        {finding?.conversationId === selectedId && messages.length > 0 && (
+          <FindBar key={finding.press} root={main} content={messages} onClose={closeFind} />
+        )}
         {error && (
           <p className="notice-error chat-error" role="alert">
             {error.message}

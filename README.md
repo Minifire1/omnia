@@ -4,7 +4,7 @@
 
 OMNIA brings an AI assistant, a personal knowledge base and everyday working tools into one desktop app. It runs on your PC, works offline with local models, and never sends your data to a cloud provider without asking you first and showing exactly what will be sent.
 
-> **Status: V1 (v1.1.1).** All six V1 milestones are done; v1.1.x adds chat essentials.
+> **Status: V1 (v1.1.2).** All six V1 milestones are done; v1.1.x adds chat essentials.
 > You can chat with the models installed in your local [Ollama](https://ollama.com), fully offline,
 > with conversations saved on your PC. With your own Anthropic API key you can also use Claude:
 > before every cloud message OMNIA shows exactly what would be sent and what it may cost, sends
@@ -78,7 +78,9 @@ Every milestone must end in a working, installable build.
 
 All six are done and shipped as v1.0.0. New features now arrive in v1.x releases: the middle
 number is a theme, the last a small step inside it. v1.1.1 adds copy, regenerate, edit and resend,
-a reply length setting and continuing a cut-off reply.
+a reply length setting and continuing a cut-off reply. v1.1.2 lets the local model title new
+chats, adds `Ctrl+F` inside a chat, and fixes replies that waited minutes when Ollama's own
+context setting was large.
 
 ## Technology
 

@@ -9,6 +9,11 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export async function startMockOllama({ models = ["qwen3:8b", "llama3.2:3b"] } = {}) {
   const scripts = [];
   const chatRequests = [];
+  // Title requests (no thinking, a few tokens) are kept apart so they never
+  // take a test's scripted reply. With no title queued the answer is empty,
+  // and the app keeps the title taken from the first message.
+  const titles = [];
+  const titleRequests = [];
   let abandonedReplies = 0;
 
   const server = createServer((req, res) => {
@@ -41,8 +46,11 @@ export async function startMockOllama({ models = ["qwen3:8b", "llama3.2:3b"] } =
     if (req.method !== "POST" || req.url !== "/api/chat") return json(404, { error: "404 page not found" });
 
     const request = JSON.parse(body);
-    chatRequests.push(request);
-    const script = scripts.shift() ?? { content: ["Hello ", "from the mock."] };
+    const naming = request.think === false;
+    (naming ? titleRequests : chatRequests).push(request);
+    const script = naming ? { content: [titles.shift() ?? ""] } : (scripts.shift() ?? { content: ["Hello ", "from the mock."] });
+    // Like a model still loading: nothing at all, not even headers.
+    await sleep(script.loadMs ?? 0);
     if (script.missing) return json(404, { error: `model '${request.model}' not found` });
 
     res.writeHead(200, { "Content-Type": "application/x-ndjson" });
@@ -79,11 +87,14 @@ export async function startMockOllama({ models = ["qwen3:8b", "llama3.2:3b"] } =
   return {
     url: `http://127.0.0.1:${port}`,
     /**
-     * Behaviour of the next chat request: { content, thinking, delayMs, doneReason } or { missing: true }.
-     * doneReason "length" ends the reply at its token limit.
+     * Behaviour of the next chat request: { content, thinking, delayMs, loadMs, doneReason } or { missing: true }.
+     * doneReason "length" ends the reply at its token limit; loadMs waits before answering at all.
      */
     script: (s) => scripts.push(s),
     chatRequests,
+    /** The title the model gives the next conversation it names. */
+    nameNext: (title) => titles.push(title),
+    titleRequests,
     abandonedReplies: () => abandonedReplies,
     close: () =>
       new Promise((resolve) => {

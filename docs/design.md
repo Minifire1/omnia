@@ -174,6 +174,16 @@ rendered screens with a tool.
   ("removes the 2 later messages") before Send.
 - **Stop generating** replaces Send while a reply is written.
 
+## Waiting and finding (v1.1.2)
+
+- Before the first word of a reply arrives: "Waiting for the model…" in mono with a running
+  `m:ss` clock (tabular figures), and after 10 s one muted sentence saying the model is probably
+  loading. No spinner: the clock already shows that something is happening.
+- `Ctrl+F` opens a one-row find bar under the conversation header, ruled off with a hairline:
+  the field, a mono "2 of 5" count, then **Previous**, **Next**, **Close** as quiet words.
+  Matches are painted with the CSS Custom Highlight API in `--accent-wash`, the current one in
+  `--accent`, so the transcript's markup never changes.
+
 ## Keyboard
 
 - `Ctrl+1` Chat, `Ctrl+2` Notes, `Ctrl+3` Settings. Jumping by shortcut moves focus to the section
@@ -181,7 +191,7 @@ rendered screens with a tool.
 - `Ctrl+K` searches notes from anywhere, including while typing in a note.
 - Notes: `Ctrl+N` new note (in the open note's folder), `Ctrl+S` save now (it also saves on its
   own after 1 second), `Enter` in the title moves to the text.
-- Chat: `Ctrl+N` new conversation, `Enter` send, `Shift+Enter` new line, `Esc` in the message box
+- Chat: `Ctrl+N` new conversation, `Ctrl+F` find in the open conversation, `Enter` send, `Shift+Enter` new line, `Esc` in the message box
   stops the reply, `Esc` while renaming cancels. Editing a message: `Enter` sends it again, `Esc`
   cancels.
 - Tab order follows reading order: sidebar sections top to bottom, then the page.

@@ -23,6 +23,11 @@ HTMLDialogElement.prototype.close = function close(this: HTMLDialogElement) {
   this.removeAttribute("open");
 };
 
+// jsdom does no layout, so it has no scrolling into view; the find bar uses it.
+Element.prototype.scrollIntoView = function scrollIntoView() {
+  // Nothing to scroll.
+};
+
 afterEach(() => {
   cleanup();
   clearMocks();

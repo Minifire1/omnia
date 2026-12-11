@@ -220,7 +220,7 @@ async fn the_reply_length_setting_goes_with_every_local_request() {
     let f = fixture().await;
     let id = f.send(None, "Default").await;
     let first = &f.mock.chat_requests()[0];
-    assert!(first.get("options").is_none(), "normal leaves Ollama's limit alone");
+    assert!(first["options"].get("num_predict").is_none(), "normal leaves Ollama's limit alone");
     assert_eq!(first["messages"][0]["role"], "user", "and sends no instruction");
 
     f.store.set_setting(REPLY_LENGTH_KEY, "short").unwrap();

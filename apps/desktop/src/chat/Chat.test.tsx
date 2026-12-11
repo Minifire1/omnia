@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { App } from "../App";
 import { fakeCore, message, readyStatus, UNREACHABLE } from "../test/fakeCore";
@@ -44,6 +44,90 @@ describe("chat", () => {
       model: "qwen3:8b",
       text: "What is 2+2?",
     });
+  });
+
+  it("times the wait for the first word and explains a long one", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const core = fakeCore();
+      core.script({ kind: "hold", content: [] });
+      const user = await openApp();
+      await waitFor(() => {
+        expect(screen.getByRole("combobox")).toHaveValue("qwen3:8b");
+      });
+      await user.type(screen.getByRole("textbox", { name: "Message" }), "Hello?{Enter}");
+
+      const waiting = await transcript().findByRole("status");
+      expect(waiting).toHaveTextContent("Waiting for the model… 0:00");
+      expect(waiting).not.toHaveTextContent(/loading into memory/);
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(waiting).toHaveTextContent("0:12");
+      expect(waiting).toHaveTextContent(/probably still loading into memory/);
+      await user.click(screen.getByRole("button", { name: "Stop generating" }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lets the model title a new conversation after its first reply", async () => {
+    const core = fakeCore();
+    core.nameNext("Planning a Paris trip");
+    const user = await openApp();
+    await waitFor(() => {
+      expect(screen.getByRole("combobox")).toHaveValue("qwen3:8b");
+    });
+    await user.type(screen.getByRole("textbox", { name: "Message" }), "how do i plan a trip to paris?{Enter}");
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Planning a Paris trip" })).toBeInTheDocument();
+    const list = within(screen.getByRole("list", { name: "Conversations" }));
+    expect(list.getByRole("button", { name: /Planning a Paris trip/ })).toBeInTheDocument();
+    expect(core.calls.filter((c) => c.cmd === "name_conversation")).toHaveLength(1);
+
+    // Follow-ups never rename it.
+    core.nameNext("Something else");
+    await user.type(screen.getByRole("textbox", { name: "Message" }), "and in winter?{Enter}");
+    await waitFor(() => {
+      expect(transcript().getAllByText("Hello from the fake core.")).toHaveLength(2);
+    });
+    expect(core.calls.filter((c) => c.cmd === "name_conversation")).toHaveLength(1);
+  });
+
+  it("finds text inside the open chat with Ctrl+F", async () => {
+    const core = fakeCore();
+    core.script({ kind: "reply", content: ["Paris is lovely in spring. ", "In winter, Paris is quieter."] });
+    const user = await openApp();
+    await waitFor(() => {
+      expect(screen.getByRole("combobox")).toHaveValue("qwen3:8b");
+    });
+    await user.type(screen.getByRole("textbox", { name: "Message" }), "Tell me about Paris{Enter}");
+    await transcript().findByText(/quieter/);
+
+    await user.keyboard("{Control>}f{/Control}");
+    const find = screen.getByRole("searchbox", { name: "Find in this chat" });
+    expect(find).toHaveFocus();
+    await user.type(find, "paris");
+    const bar = within(screen.getByRole("search", { name: "Find in this chat" }));
+    // Once in the message, twice in the reply; the conversation list is not searched.
+    expect(bar.getByText("1 of 3")).toBeInTheDocument();
+    await user.keyboard("{Enter}");
+    expect(bar.getByText("2 of 3")).toBeInTheDocument();
+    await user.keyboard("{Shift>}{Enter}{/Shift}{Shift>}{Enter}{/Shift}");
+    expect(bar.getByText("3 of 3")).toBeInTheDocument();
+    await user.click(bar.getByRole("button", { name: "Next" }));
+    expect(bar.getByText("1 of 3")).toBeInTheDocument();
+
+    await user.clear(find);
+    await user.type(find, "london");
+    expect(bar.getByText("No matches")).toBeInTheDocument();
+    expect(bar.getByRole("button", { name: "Next" })).toBeDisabled();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("search", { name: "Find in this chat" })).not.toBeInTheDocument();
+
+    // A new chat has nothing to search, so Ctrl+F does nothing there.
+    await user.keyboard("{Control>}n{/Control}");
+    await user.keyboard("{Control>}f{/Control}");
+    expect(screen.queryByRole("search", { name: "Find in this chat" })).not.toBeInTheDocument();
   });
 
   it("follows up in the same conversation with the chosen model", async () => {
