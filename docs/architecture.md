@@ -484,3 +484,39 @@ sum.
   outside the conversation is touched.
 - **The limit counts reasoning.** Both providers count thinking against the token limit, so a
   thinking model on Short can be cut off before it answers; Continue or a longer setting fixes it.
+
+## Context size, titles and find (v1.1.2)
+
+**Every Ollama request sets `options.num_ctx`** (`omnia_ai::context_window`). Without it Ollama
+uses its own default, which its app lets people raise to 128k tokens; Ollama then loads every
+model with memory for 128k tokens. On a 12 GB card that pushed layers of an 8B model off the GPU
+and the first token took minutes (seen in a user's `server.log`: `-c 131072`, 23 of 33 layers on
+the GPU, still loading after 70 s). The size is the conversation's text divided by 3 (a token is
+about 4 characters in English; 3 leaves room for other languages and code), plus 256 for the
+chat template, plus the reply's room (`num_predict` for Short, 8,192 otherwise), rounded up to a
+power of two and kept between 8,192 and 32,768. Powers of two mean a growing chat changes size,
+and so makes Ollama reload the model, only a couple of times. Past 32k Ollama drops the oldest
+messages, as before.
+
+**Titles.** `name_conversation` (`provider.send`, like a reply) asks the conversation's local
+model for a title of at most six words once its first reply is complete. The request uses
+`think: false`, `num_predict` 32 and the same `num_ctx` as the reply, so Ollama keeps the loaded
+model. It goes ahead only if the conversation still has the title taken from the first message,
+checked before asking and again before saving, so a rename by the user always wins. Quotes,
+Markdown and a "Title:" label are stripped and the result is shortened like any title. Any
+failure keeps the first-line title; it is logged, not shown. The UI calls it after the first
+reply of a new local conversation.
+
+**Find in chat** is UI only (`FindBar.tsx`): case-insensitive matches in the text nodes of the
+user's messages and the rendered replies (not reasoning, buttons or labels), painted with the CSS
+Custom Highlight API. A match that crosses formatting (half bold, half plain) is not found.
+
+## Choices made in v1.1.2
+
+- **OMNIA picks the context, not Ollama's setting.** A per-request size that follows the chat
+  works on every card; a global 128k does not. The cost is that a conversation longer than 32k
+  tokens loses its oldest messages even when the user's Ollama setting would have kept them.
+- **No titles from Claude.** A title is not worth a cloud request and its consent screen;
+  conversations with Claude keep the first-line title.
+- **The wait is explained, not guessed.** The UI cannot know whether Ollama is loading or
+  thinking, so after 10 s it says the model is "probably" still loading.
