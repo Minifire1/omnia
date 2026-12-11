@@ -210,7 +210,7 @@ describe("M1 local chat", () => {
     try {
       const { page } = app;
       await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
-      await page.getByText("schema 6", { exact: true }).waitFor();
+      await page.getByText("schema 7", { exact: true }).waitFor();
       await setOllamaAddress(page, ollama.url);
       await openChat(page);
       await page.getByText("ollama 0.0.0-mock · 2 models").waitFor();

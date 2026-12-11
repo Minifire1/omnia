@@ -84,7 +84,7 @@ describe("v1.1.1 chat essentials", () => {
 
       // Short replies: an instruction and a limit go with every request.
       await page.getByRole("button", { name: /Settings/ }).click();
-      await page.getByRole("group", { name: "Reply length" }).getByText("Short").click();
+      await page.getByRole("group", { name: "Reply length" }).getByRole("radio", { name: "Short" }).check();
       await page.getByText(/answer in a few sentences/).waitFor();
       await page.getByRole("button", { name: /^Chat/ }).click();
       await page.getByRole("list", { name: "Conversations" }).getByRole("button", { name: /Tell me a joke/ }).click();
